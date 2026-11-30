@@ -34,6 +34,9 @@ entries:
   - name: clusterkubedescheduleroperator.v5.3.4
     replaces: clusterkubedescheduleroperator.v5.2.0
     skipRange: '>=5.2.0 <5.3.4'
+  - name: clusterkubedescheduleroperator.v5.3.5
+    replaces: clusterkubedescheduleroperator.v5.2.0
+    skipRange: '>=5.2.0 <5.3.5'
   - name: clusterkubedescheduleroperator.v5.4.0
     replaces: clusterkubedescheduleroperator.v5.3.0
     skipRange: '>=5.3.0 <5.4.0'
@@ -97,6 +100,9 @@ entries:
   schema: olm.bundle
 # clusterkubedescheduleroperator.v5.3.4
 - image: registry.redhat.io/kube-descheduler-operator/kube-descheduler-operator-bundle@sha256:ab0bbb6ed9c8af5b504341008d120ef2c844cdbd94f5f822741e8c652c221758
+  schema: olm.bundle
+# clusterkubedescheduleroperator.v5.3.5
+- image: registry.redhat.io/kube-descheduler-operator/kube-descheduler-operator-bundle@sha256:e8bb06fa938e10cb00cc31deecf2808411cc2c0dbdec903c24e5249950230b83
   schema: olm.bundle
 # clusterkubedescheduleroperator.v5.4.0
 - image: registry.redhat.io/kube-descheduler-operator/kube-descheduler-operator-bundle@sha256:c825960061a77552cbda6908475604447880ad030332f12c89c6e1f98827cf5a
