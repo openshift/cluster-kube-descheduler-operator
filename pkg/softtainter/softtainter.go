@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/descheduler/pkg/descheduler"
 	desclient "sigs.k8s.io/descheduler/pkg/descheduler/client"
 	nodeutil "sigs.k8s.io/descheduler/pkg/descheduler/node"
+	podutil "sigs.k8s.io/descheduler/pkg/descheduler/pod"
 	"sigs.k8s.io/descheduler/pkg/framework/pluginregistry"
 	"sigs.k8s.io/descheduler/pkg/framework/plugins/nodeutilization"
 	"sigs.k8s.io/descheduler/pkg/framework/plugins/nodeutilization/classifier"
@@ -491,6 +492,9 @@ func (st *softTainter) cleanCompactionSeals(ctx context.Context, nodes []*corev1
 //      failure modes.
 //   3. Unsealing is always safe and always allowed: removing the taint returns
 //      the node to service without any data movement.
+//   4. If removal does not happen and the cluster later needs the capacity
+//      (pending pods that fit no ready node), the compactor unseals a node so
+//      the scheduler can use it again. Unsealing is always safe.
 
 // nodeDrainability describes whether a node can be sealed and removed.
 type nodeDrainability struct {
@@ -614,6 +618,56 @@ func (st *softTainter) podsOnNode(ctx context.Context, nodeName string) ([]*core
 		pods = append(pods, &podList.Items[i])
 	}
 	return pods, nil
+}
+
+// podsAssignedToNodeIndexer snapshots the assigned pods and returns a
+// descheduler-style indexer so NodeFit can evaluate whether a pending pod has
+// room on a candidate node.
+func (st *softTainter) podsAssignedToNodeIndexer(ctx context.Context) (podutil.GetPodsAssignedToNodeFunc, error) {
+	pods := corev1.PodList{}
+	if err := st.client.List(ctx, &pods); err != nil {
+		return nil, fmt.Errorf("unable to list pods: %v", err)
+	}
+	byNode := map[string][]*corev1.Pod{}
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if pod.Spec.NodeName == "" {
+			continue
+		}
+		byNode[pod.Spec.NodeName] = append(byNode[pod.Spec.NodeName], pod)
+	}
+	return func(nodeName string, filter podutil.FilterFunc) ([]*corev1.Pod, error) {
+		var result []*corev1.Pod
+		for _, pod := range byNode[nodeName] {
+			if filter == nil || filter(pod) {
+				result = append(result, pod)
+			}
+		}
+		return result, nil
+	}, nil
+}
+
+// hasPendingPodsWithoutCapacity returns true when at least one Pending,
+// unassigned pod cannot fit on any of the given (ready, unsealed) nodes.
+func (st *softTainter) hasPendingPodsWithoutCapacity(ctx context.Context, ready []*corev1.Node) (bool, error) {
+	pods := corev1.PodList{}
+	if err := st.client.List(ctx, &pods); err != nil {
+		return false, fmt.Errorf("unable to list pods: %v", err)
+	}
+	indexer, err := st.podsAssignedToNodeIndexer(ctx)
+	if err != nil {
+		return false, err
+	}
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if pod.Status.Phase != corev1.PodPending || pod.Spec.NodeName != "" {
+			continue
+		}
+		if !nodeutil.PodFitsAnyNode(indexer, pod, ready) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // requestedUsagesForNodes returns, for every node, the sum of the pod resource
@@ -769,7 +823,7 @@ func (st *softTainter) reconcileCompaction(ctx context.Context, nodes []*corev1.
 	// 2. Unseal any sealed node that is no longer below the packing threshold:
 	//    the cluster now needs its capacity back. Unsealing is always safe, so
 	//    this runs before the floor check.
-	if err := st.unsealNodesAboveThreshold(ctx, sealed); err != nil {
+	if err := st.unsealNodesAboveThreshold(ctx, ready, sealed); err != nil {
 		return err
 	}
 
@@ -824,8 +878,29 @@ func (st *softTainter) reconcileCompaction(ctx context.Context, nodes []*corev1.
 // unsealNodesAboveThreshold removes the sealed taint from nodes that are no
 // longer below the compaction packing threshold: their capacity is needed
 // again, and unsealing is always safe.
-func (st *softTainter) unsealNodesAboveThreshold(ctx context.Context, sealed []*corev1.Node) error {
+func (st *softTainter) unsealNodesAboveThreshold(ctx context.Context, ready, sealed []*corev1.Node) error {
 	if len(sealed) == 0 {
+		return nil
+	}
+	// A drained sealed node always looks "below threshold", so its own usage can
+	// never be the trigger to unseal it. If pending pods have nowhere to go on
+	// the ready nodes, capacity is genuinely needed: release one sealed node and
+	// let the scheduler use it. One per reconcile keeps the change gradual.
+	needsCapacity, err := st.hasPendingPodsWithoutCapacity(ctx, ready)
+	if err != nil {
+		return err
+	}
+	if needsCapacity {
+		// Pick the most utilized sealed node first so the released capacity is
+		// the most likely to actually satisfy the pending pods.
+		victim := sealed[0]
+		removed, rerr := RemoveTaint(ctx, st.client, victim, SealedNodeTaintKey)
+		if rerr != nil {
+			return rerr
+		}
+		if removed {
+			log.Info("Compaction: unsealed node, pending pods need its capacity", "node", victim.Name)
+		}
 		return nil
 	}
 	// A sealed node is never a compaction candidate (it is excluded from

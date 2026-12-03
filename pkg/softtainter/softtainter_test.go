@@ -568,6 +568,13 @@ func buildCompactionPod(name, nodeName, cpu, memory string, volumes ...corev1.Vo
 	return pod
 }
 
+// buildPendingPod builds an unassigned Pending pod with the given requests.
+func buildPendingPod(name, cpu, memory string) *corev1.Pod {
+	pod := buildCompactionPod(name, "", cpu, memory)
+	pod.Status.Phase = corev1.PodPending
+	return pod
+}
+
 // buildDaemonSetPod builds a pod owned by a DaemonSet, as node agents are.
 func buildDaemonSetPod(name, nodeName string, volumes ...corev1.Volume) *corev1.Pod {
 	pod := buildCompactionPod(name, nodeName, "100m", "100Mi", volumes...)
@@ -873,6 +880,39 @@ func TestReconcileCompaction(t *testing.T) {
 			},
 			testfile:            "policyWithKubeVirtCompactAndScale.yaml",
 			expectedSealed:      []string{"node2"},
+			expectAtMostOneSeal: true,
+		},
+		{
+			description: "sealed node is unsealed when a pending pod fits only the sealed node",
+			nodes: []*corev1.Node{
+				buildCompactionNode("node1", "8", "16Gi", 110),
+				buildCompactionNode("node2", "8", "16Gi", 110),
+				buildCompactionNode("node3", "8", "16Gi", 110, sealedTaint()),
+			},
+			pods: []*corev1.Pod{
+				// node1 and node2 each have ~3.5 CPU free, so the 4 CPU
+				// pending pod only fits the empty sealed node3.
+				buildCompactionPod("p1", "node1", "4.5", "1Gi", pvcVolume),
+				buildCompactionPod("p2", "node2", "4.5", "1Gi", pvcVolume),
+				buildPendingPod("pending", "4", "1Gi"),
+			},
+			testfile:            "policyWithKubeVirtCompactAndScale.yaml",
+			expectedSealed:      []string{},
+			expectAtMostOneSeal: true,
+		},
+		{
+			description: "sealed node stays sealed while the cluster is idle",
+			nodes: []*corev1.Node{
+				buildCompactionNode("node1", "8", "16Gi", 110),
+				buildCompactionNode("node2", "8", "16Gi", 110),
+				buildCompactionNode("node3", "8", "16Gi", 110, sealedTaint()),
+			},
+			pods: []*corev1.Pod{
+				buildCompactionPod("p1", "node1", "4.5", "1Gi", pvcVolume),
+				buildCompactionPod("p2", "node2", "4.5", "1Gi", pvcVolume),
+			},
+			testfile:            "policyWithKubeVirtCompactAndScale.yaml",
+			expectedSealed:      []string{"node3"},
 			expectAtMostOneSeal: true,
 		},
 	}
