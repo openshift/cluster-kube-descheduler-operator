@@ -916,10 +916,16 @@ func (c *TargetConfigReconciler) manageConfigMap(descheduler *deschedulerv1.Kube
 		return nil, true, fmt.Errorf("enabling Descheduler LowNodeUtilization with Scheduler HighNodeUtilization may cause an eviction/scheduling hot loop")
 	}
 
-	if scheduler.Spec.Profile == configv1.LowNodeUtilization &&
-		profiles.Has(string(deschedulerv1.CompactAndScale)) {
+	if scheduler.Spec.Profile == configv1.LowNodeUtilization {
 		// force a new deployment so we can scale it to 0
-		return nil, true, fmt.Errorf("enabling Descheduler CompactAndScale with Scheduler LowNodeUtilization may cause an eviction/scheduling hot loop")
+		for _, profile := range []deschedulerv1.DeschedulerProfile{
+			deschedulerv1.CompactAndScale,
+			deschedulerv1.KubeVirtCompactAndScale,
+		} {
+			if profiles.Has(string(profile)) {
+				return nil, true, fmt.Errorf("enabling Descheduler %s with Scheduler LowNodeUtilization may cause an eviction/scheduling hot loop", profile)
+			}
+		}
 	}
 
 	var prometheusHost string

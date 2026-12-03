@@ -272,6 +272,25 @@ func TestManageConfigMap(t *testing.T) {
 			err:             fmt.Errorf("profile DevKubeVirtRelieveAndMigrate can only be used when PSI metrics are enabled for the worker nodes"),
 			forceDeployment: true,
 		},
+		{
+			name:            "KubeVirtCompactAndScale with a LowNodeUtilization scheduler is rejected",
+			schedulerConfig: configLowNodeUtilization,
+			descheduler: buildKubeDeschedulerSpec(func(spec *deschedulerv1.KubeDeschedulerSpec) {
+				spec.Profiles = []deschedulerv1.DeschedulerProfile{deschedulerv1.KubeVirtCompactAndScale}
+			}),
+			nodes:           makeKubeVirtNodes(),
+			err:             fmt.Errorf("enabling Descheduler KubeVirtCompactAndScale with Scheduler LowNodeUtilization may cause an eviction/scheduling hot loop"),
+			forceDeployment: true,
+		},
+		{
+			name:            "CompactAndScale with a LowNodeUtilization scheduler is rejected",
+			schedulerConfig: configLowNodeUtilization,
+			descheduler: buildKubeDeschedulerSpec(func(spec *deschedulerv1.KubeDeschedulerSpec) {
+				spec.Profiles = []deschedulerv1.DeschedulerProfile{deschedulerv1.CompactAndScale}
+			}),
+			err:             fmt.Errorf("enabling Descheduler CompactAndScale with Scheduler LowNodeUtilization may cause an eviction/scheduling hot loop"),
+			forceDeployment: true,
+		},
 	}
 
 	for _, tt := range tests {
