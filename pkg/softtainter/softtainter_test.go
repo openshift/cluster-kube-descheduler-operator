@@ -17,6 +17,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	apiruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -534,6 +535,27 @@ func buildCompactionPod(name, nodeName, cpu, memory string, volumes ...corev1.Vo
 
 func sealedTaint() corev1.Taint {
 	return corev1.Taint{Key: SealedNodeTaintKey, Value: SealedNodeTaintValue, Effect: corev1.TaintEffectNoSchedule}
+}
+
+// buildTestVMI builds an unstructured KubeVirt VirtualMachineInstance carrying a
+// single LiveMigratable condition with the given status.
+func buildTestVMI(name, namespace, liveMigratableStatus string) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(schema.GroupVersionKind{Group: "kubevirt.io", Version: "v1", Kind: "VirtualMachineInstance"})
+	u.SetName(name)
+	u.SetNamespace(namespace)
+	_ = unstructured.SetNestedSlice(u.Object, []interface{}{
+		map[string]interface{}{"type": "LiveMigratable", "status": liveMigratableStatus},
+	}, "status", "conditions")
+	return u
+}
+
+// buildVirtLauncherPod builds a pod assigned to nodeName that carries the
+// kubevirt.io/domain annotation pointing at vmiName, as KubeVirt does.
+func buildVirtLauncherPod(name, nodeName, vmiName string) *corev1.Pod {
+	pod := buildCompactionPod(name, nodeName, "200m", "4Gi")
+	pod.Annotations = map[string]string{vmiAnnotationKey: vmiName}
+	return pod
 }
 
 // countSealedNodes returns the names of the nodes carrying the sealed taint.
@@ -1069,6 +1091,7 @@ func TestAssessNodeDrainability(t *testing.T) {
 	tests := []struct {
 		description        string
 		pods               []*corev1.Pod
+		vmis               []*unstructured.Unstructured
 		expectedMigratable int
 		expectedBlocked    int
 	}{
@@ -1114,6 +1137,36 @@ func TestAssessNodeDrainability(t *testing.T) {
 			expectedMigratable: 1,
 			expectedBlocked:    0,
 		},
+		{
+			description: "virt-launcher whose VMI reports LiveMigratable=False is blocked",
+			pods: []*corev1.Pod{
+				buildVirtLauncherPod("virt-launcher-vm1", "node1", "vm1"),
+			},
+			vmis: []*unstructured.Unstructured{
+				buildTestVMI("vm1", "default", "False"),
+			},
+			expectedMigratable: 0,
+			expectedBlocked:    1,
+		},
+		{
+			description: "virt-launcher whose VMI reports LiveMigratable=True is migratable",
+			pods: []*corev1.Pod{
+				buildVirtLauncherPod("virt-launcher-vm1", "node1", "vm1"),
+			},
+			vmis: []*unstructured.Unstructured{
+				buildTestVMI("vm1", "default", "True"),
+			},
+			expectedMigratable: 1,
+			expectedBlocked:    0,
+		},
+		{
+			description: "virt-launcher with annotation but no VMI object fails open and is migratable",
+			pods: []*corev1.Pod{
+				buildVirtLauncherPod("virt-launcher-vm1", "node1", "vm1"),
+			},
+			expectedMigratable: 1,
+			expectedBlocked:    0,
+		},
 	}
 
 	for _, tc := range tests {
@@ -1122,6 +1175,9 @@ func TestAssessNodeDrainability(t *testing.T) {
 			for _, pod := range tc.pods {
 				objects = append(objects, pod)
 			}
+			for _, vmi := range tc.vmis {
+				objects = append(objects, vmi)
+			}
 
 			cl := fake.NewClientBuilder().
 				WithObjects(objects...).
@@ -1129,7 +1185,7 @@ func TestAssessNodeDrainability(t *testing.T) {
 				WithIndex(&corev1.Pod{}, "spec.nodeName", podIndexer).
 				Build()
 
-			st := softTainter{client: cl}
+			st := softTainter{client: cl, apiReader: cl}
 
 			node := &corev1.Node{}
 			if err := cl.Get(ctx, client.ObjectKey{Name: "node1"}, node); err != nil {

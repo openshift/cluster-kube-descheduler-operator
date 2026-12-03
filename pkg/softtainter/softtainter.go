@@ -13,8 +13,11 @@ import (
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/time/rate"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/workqueue"
@@ -86,9 +89,14 @@ type softTainter struct {
 	promQuery                         string
 	promURL                           string
 	client                            client.Client
-	resyncPeriod                      time.Duration
-	policyConfigFile                  string
-	nodeUtilizationFactory            func(promapi.Client, string) NodeUtilization
+	// apiReader bypasses the manager cache. It is used to read KubeVirt VMIs,
+	// which are not in the soft-tainter's restricted cache (see
+	// getCacheOption in cmd/soft-tainter/main.go); going through the cached
+	// client would start an unwanted informer.
+	apiReader              client.Reader
+	resyncPeriod           time.Duration
+	policyConfigFile       string
+	nodeUtilizationFactory func(promapi.Client, string) NodeUtilization
 	// compactionEnabled is set on every Reconcile from the descheduler policy:
 	// it reports whether the KubeVirtCompactAndScale profile is in effect.
 	compactionEnabled bool
@@ -450,7 +458,8 @@ type nodeDrainability struct {
 	// (live-migratable VMs) and ordinary pods.
 	migratablePods int
 	// blockedPods counts pods that cannot move: pods pinned to the node by
-	// hostPath storage.
+	// hostPath storage, and virt-launcher pods whose VMI KubeVirt reports as
+	// non-migratable (LiveMigratable=False).
 	blockedPods int
 	// reason is a short human-readable explanation for logs and events.
 	reason string
@@ -466,6 +475,14 @@ func (st *softTainter) assessNodeDrainability(ctx context.Context, node *corev1.
 	}
 	for i := range pods.Items {
 		pod := &pods.Items[i]
+		nonMigratable, err := st.hasNonMigratableVMI(ctx, pod)
+		if err != nil {
+			return result, err
+		}
+		if nonMigratable {
+			result.blockedPods++
+			continue
+		}
 		if hasLocalStorage(pod) {
 			result.blockedPods++
 			continue
@@ -473,7 +490,7 @@ func (st *softTainter) assessNodeDrainability(ctx context.Context, node *corev1.
 		result.migratablePods++
 	}
 	if result.blockedPods > 0 {
-		result.reason = fmt.Sprintf("%d pod(s) with hostPath storage cannot be migrated", result.blockedPods)
+		result.reason = fmt.Sprintf("%d pod(s) cannot be migrated (hostPath storage or VMI reports LiveMigratable=False)", result.blockedPods)
 	}
 	return result, nil
 }
@@ -491,6 +508,52 @@ func hasLocalStorage(pod *corev1.Pod) bool {
 		}
 	}
 	return false
+}
+
+const (
+	// vmiAnnotationKey is the annotation KubeVirt sets on a virt-launcher pod
+	// to point at the VMI it runs (same constant the vendored
+	// kubevirtmigrationaware plugin uses).
+	vmiAnnotationKey = "kubevirt.io/domain"
+)
+
+// vmiGVK is the GroupVersionKind of a KubeVirt VirtualMachineInstance.
+var vmiGVK = schema.GroupVersionKind{Group: "kubevirt.io", Version: "v1", Kind: "VirtualMachineInstance"}
+
+// hasNonMigratableVMI reports whether pod is a virt-launcher whose VMI is
+// explicitly reported by KubeVirt as non-migratable (LiveMigratable=False).
+// The pinned KubevirtMigrationAware plugin only blocks in-progress migrations
+// and applies a post-migration cooldown; it does not look at this condition,
+// so the compactor has to check it itself before sealing a node. Missing VMIs,
+// non-virt-launcher pods and lookup errors fail open: the pod is not treated
+// as a blocker here (the descheduler's own filter still applies).
+func (st *softTainter) hasNonMigratableVMI(ctx context.Context, pod *corev1.Pod) (bool, error) {
+	vmiName, ok := pod.Annotations[vmiAnnotationKey]
+	if !ok || vmiName == "" || st.apiReader == nil {
+		return false, nil
+	}
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(vmiGVK)
+	if err := st.apiReader.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: vmiName}, u); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("unable to read VMI %s/%s: %v", pod.Namespace, vmiName, err)
+	}
+	conditions, found, err := unstructured.NestedSlice(u.Object, "status", "conditions")
+	if err != nil || !found {
+		return false, nil
+	}
+	for _, raw := range conditions {
+		cond, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if cond["type"] == "LiveMigratable" && cond["status"] == "False" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // podsOnNode returns the pods currently assigned to node.
@@ -956,6 +1019,7 @@ func RegisterReconciler(mgr manager.Manager, policyConfigFile string) error {
 			RateLimiter: TickLimitedControllerRateLimiter[reconcile.Request](resyncPeriod),
 			Reconciler: &softTainter{
 				client:                 mgr.GetClient(),
+				apiReader:              mgr.GetAPIReader(),
 				resyncPeriod:           resyncPeriod,
 				policyConfigFile:       policyConfigFile,
 				nodeUtilizationFactory: newNodeUtilizationFactory,

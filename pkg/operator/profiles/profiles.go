@@ -137,9 +137,12 @@ func BuildDeschedulingPolicy(descheduler *deschedulerv1.KubeDescheduler, protect
 			// EvictPodsWithLocalStorage modifier: every virt-launcher pod
 			// carries emptyDir scratch volumes that KubeVirt regenerates on the
 			// target node during a live migration, so emptyDir never blocks a
-			// migration. KubevirtMigrationAware remains the authoritative
-			// guard: it rejects VMIs that report LiveMigratable=False, so a VMI
-			// is still never evicted when it cannot actually be migrated.
+			// migration. KubevirtMigrationAware is NOT a guard against
+			// LiveMigratable=False: the pinned plugin only blocks in-progress
+			// migrations and a post-migration cooldown. The compactor refuses to
+			// seal a node hosting such a VMI (see pkg/softtainter), but
+			// eviction-time enforcement in the descheduler operand still needs
+			// an upstream plugin change (tracked as follow-up).
 			profile, err = kubeVirtCompactAndScaleProfile(descheduler.Spec.ProfileCustomizations, includedNamespaces, excludedNamespaces, protectedNamespaces, false, true)
 		default:
 			err = fmt.Errorf("Profile %q not recognized", profileName)
@@ -684,13 +687,18 @@ func kubeVirtCompactAndScaleProfile(profileCustomizations *deschedulerv1.Profile
 				Args: runtime.RawExtension{
 					Object: &defaultevictor.DefaultEvictorArgs{
 						// VMs on shared storage can live-migrate, so PVC pods are
-						// evictable (ignorePvcPods=false). Local storage (emptyDir)
-						// is regenerated on the target node by KubeVirt during a live
-						// migration, so it does not make a VMI non-migratable; only
-						// hostPath does. evictLocalStoragePods is therefore true by
-						// default, matching KubeVirtRelieveAndMigrate, and
-						// KubevirtMigrationAware remains the authoritative guard: it
-						// rejects VMIs reporting LiveMigratable=False.
+						// evictable (ignorePvcPods=false).
+						// Local storage (emptyDir) is regenerated on the target node by
+						// KubeVirt during a live migration, so it does not make a VMI
+						// non-migratable; only hostPath does. evictLocalStoragePods is
+						// therefore true by default, matching KubeVirtRelieveAndMigrate.
+						//
+						// NOTE: the pinned KubevirtMigrationAware plugin only blocks
+						// in-progress migrations and applies a post-migration cooldown;
+						// it does NOT reject VMIs reporting LiveMigratable=False. The
+						// compactor applies that check before sealing a node (see
+						// pkg/softtainter). Eviction-time enforcement still needs an
+						// upstream plugin change (tracked as follow-up).
 						IgnorePvcPods:         ignorePVCPods,
 						EvictLocalStoragePods: evictLocalStoragePods,
 						NoEvictionPolicy:      defaultevictor.MandatoryNoEvictionPolicy,

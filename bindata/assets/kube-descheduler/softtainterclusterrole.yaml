@@ -36,6 +36,16 @@ rules:
   - "get"
   - "watch"
   - "list"
+# The compactor must not seal a node hosting a VM that KubeVirt reports as
+# non-migratable (LiveMigratable=False); the VM would restart instead of move.
+- apiGroups:
+  - "kubevirt.io"
+  resources:
+  - "virtualmachineinstances"
+  verbs:
+  - "get"
+  - "list"
+  - "watch"
 - apiGroups:
   - "operator.openshift.io"
   resources:
