@@ -25,6 +25,27 @@ rules:
   - "list"
   - "patch"
   - "update"
+# The compactor inspects the pods assigned to a node to decide whether the node
+# can be sealed safely: pods with local storage cannot live-migrate and must not
+# be stranded. Read-only; the compactor never evicts pods.
+- apiGroups:
+  - ""
+  resources:
+  - "pods"
+  verbs:
+  - "get"
+  - "watch"
+  - "list"
+# The compactor must not seal a node hosting a VM that KubeVirt reports as
+# non-migratable (LiveMigratable=False); the VM would restart instead of move.
+- apiGroups:
+  - "kubevirt.io"
+  resources:
+  - "virtualmachineinstances"
+  verbs:
+  - "get"
+  - "list"
+  - "watch"
 - apiGroups:
   - "operator.openshift.io"
   resources:

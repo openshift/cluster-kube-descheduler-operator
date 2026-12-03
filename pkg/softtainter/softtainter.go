@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"sync"
 	"time"
 
@@ -12,8 +13,11 @@ import (
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/time/rate"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/workqueue"
@@ -25,10 +29,12 @@ import (
 	"sigs.k8s.io/descheduler/pkg/descheduler"
 	desclient "sigs.k8s.io/descheduler/pkg/descheduler/client"
 	nodeutil "sigs.k8s.io/descheduler/pkg/descheduler/node"
+	podutil "sigs.k8s.io/descheduler/pkg/descheduler/pod"
 	"sigs.k8s.io/descheduler/pkg/framework/pluginregistry"
 	"sigs.k8s.io/descheduler/pkg/framework/plugins/nodeutilization"
 	"sigs.k8s.io/descheduler/pkg/framework/plugins/nodeutilization/classifier"
 	"sigs.k8s.io/descheduler/pkg/framework/plugins/nodeutilization/normalizer"
+	desutils "sigs.k8s.io/descheduler/pkg/utils"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
@@ -45,6 +51,19 @@ const (
 	OverUtilizedSoftTaintValue          = "true"
 	AppropriatelyUtilizedSoftTaintKey   = "nodeutilization.descheduler.openshift.io/appropriate"
 	AppropriatelyUtilizedSoftTaintValue = "true"
+
+	// SealedNodeTaintKey marks a node that the compactor has chosen for removal.
+	// It uses the NoSchedule effect (not PreferNoSchedule) so the scheduler is
+	// forced to place migrated VMs elsewhere. The key stays inside the
+	// "descheduler.openshift.io" namespace allowed by the soft-tainter
+	// ValidatingAdmissionPolicy.
+	SealedNodeTaintKey   = "compaction.descheduler.openshift.io/sealed"
+	SealedNodeTaintValue = "true"
+
+	// defaultMinCompactionReadyNodes is the fallback floor of schedulable
+	// KubeVirt nodes when the CR does not set
+	// profileCustomizations.devMinCompactionReadyNodes.
+	defaultMinCompactionReadyNodes = 2
 )
 
 var (
@@ -56,6 +75,10 @@ type softTainterArgs struct {
 	thresholds             api.ResourceThresholds
 	targetThresholds       api.ResourceThresholds
 	mode                   desv1.Mode
+
+	// minCompactionReadyNodes is the floor resolved from the CR, defaulting to
+	// defaultMinCompactionReadyNodes.
+	minCompactionReadyNodes int32
 }
 
 type softTainter struct {
@@ -67,9 +90,17 @@ type softTainter struct {
 	promQuery                         string
 	promURL                           string
 	client                            client.Client
-	resyncPeriod                      time.Duration
-	policyConfigFile                  string
-	nodeUtilizationFactory            func(promapi.Client, string) NodeUtilization
+	// apiReader bypasses the manager cache. It is used to read KubeVirt VMIs,
+	// which are not in the soft-tainter's restricted cache (see
+	// getCacheOption in cmd/soft-tainter/main.go); going through the cached
+	// client would start an unwanted informer.
+	apiReader              client.Reader
+	resyncPeriod           time.Duration
+	policyConfigFile       string
+	nodeUtilizationFactory func(promapi.Client, string) NodeUtilization
+	// compactionEnabled is set on every Reconcile from the descheduler policy:
+	// it reports whether the KubeVirtCompactAndScale profile is in effect.
+	compactionEnabled bool
 }
 
 type NodeUtilization interface {
@@ -89,6 +120,10 @@ func (anu *actualNodeUtilization) NodeUsageFromPrometheusMetrics(ctx context.Con
 
 func (st *softTainter) Reconcile(ctx context.Context, request reconcile.Request) (reconcile.Result, error) {
 	logger := log.WithValues("Request.Namespace", request.Namespace, "Request.Name", request.Name)
+
+	// Reset the profile state on every pass so that removing the profile from
+	// the CR takes effect immediately.
+	st.compactionEnabled = false
 
 	des := desv1.KubeDescheduler{}
 
@@ -132,8 +167,17 @@ func (st *softTainter) Reconcile(ctx context.Context, request reconcile.Request)
 	}
 
 	var lnargs *nodeutilization.LowNodeUtilizationArgs
+	var hnuargs *nodeutilization.HighNodeUtilizationArgs
 
 	for _, p := range policy.Profiles {
+		if p.Name == string(desv1.KubeVirtCompactAndScale) {
+			st.compactionEnabled = true
+			for _, pc := range p.PluginConfigs {
+				if pc.Name == nodeutilization.HighNodeUtilizationPluginName {
+					hnuargs = pc.Args.(*nodeutilization.HighNodeUtilizationArgs)
+				}
+			}
+		}
 		if p.Name == string(desv1.KubeVirtRelieveAndMigrate) || p.Name == string(desv1.DevKubeVirtRelieveAndMigrate) {
 			for _, pc := range p.PluginConfigs {
 				if pc.Name == nodeutilization.LowNodeUtilizationPluginName {
@@ -144,12 +188,48 @@ func (st *softTainter) Reconcile(ctx context.Context, request reconcile.Request)
 	}
 
 	if lnargs == nil {
+		// No LowNodeUtilization profile: this may be a compaction cluster.
+		if st.compactionEnabled {
+			if hnuargs == nil {
+				return reconcile.Result{}, fmt.Errorf("profile %q is enabled but has no %q plugin config", desv1.KubeVirtCompactAndScale, nodeutilization.HighNodeUtilizationPluginName)
+			}
+			st.args = &softTainterArgs{
+				useDeviationThresholds:  false, // HighNodeUtilization has no deviation mode
+				thresholds:              hnuargs.Thresholds,
+				targetThresholds:        nil, // HighNodeUtilization has no target thresholds
+				mode:                    des.Spec.Mode,
+				minCompactionReadyNodes: resolveMinCompactionReadyNodes(des.Spec.ProfileCustomizations),
+			}
+			// Predictive mode is a dry run: sealing a node removes real
+			// capacity, so it must never happen outside Automatic mode. This
+			// mirrors syncSoftTaints, which gates every taint write on
+			// Automatic.
+			if st.args.mode != desv1.Automatic {
+				logger.Info("Compaction skipped: the descheduler is not in Automatic mode", "mode", st.args.mode)
+				return reconcile.Result{RequeueAfter: st.resyncPeriod}, nil
+			}
+			if err := st.reconcileCompaction(ctx, nodeList); err != nil {
+				logger.Error(err, "compaction reconciliation failed")
+				return reconcile.Result{}, err
+			}
+			return reconcile.Result{RequeueAfter: st.resyncPeriod}, nil
+		}
 		logger.Info("SoftTainter is disabled, cleaning up eventual leftover taints")
 		err = st.cleanAllSoftTaints(ctx, nodeList)
 		if err != nil {
 			return reconcile.Result{}, err
 		}
 		return reconcile.Result{RequeueAfter: st.resyncPeriod}, nil
+	}
+
+	// A previous reconciliation may have sealed nodes for compaction. Now that
+	// KubeVirtCompactAndScale is gone, remove those NoSchedule seals; otherwise
+	// they would keep nodes unschedulable forever. Only the seal is removed:
+	// the PreferNoSchedule soft taints belong to this relief profile.
+	if !st.compactionEnabled {
+		if err := st.cleanCompactionSeals(ctx, nodeList); err != nil {
+			return reconcile.Result{}, err
+		}
 	}
 
 	st.args = &softTainterArgs{
@@ -358,6 +438,7 @@ func (st *softTainter) cleanAllSoftTaints(ctx context.Context, nodes []*corev1.N
 			for k, v := range map[string]string{
 				AppropriatelyUtilizedSoftTaintKey: AppropriatelyUtilizedSoftTaintValue,
 				OverUtilizedSoftTaintKey:          OverUtilizedSoftTaintValue,
+				SealedNodeTaintKey:                SealedNodeTaintValue,
 			} {
 				collectErr(st.dropTaint(ctx, node, k, v))
 			}
@@ -368,6 +449,483 @@ func (st *softTainter) cleanAllSoftTaints(ctx context.Context, nodes []*corev1.N
 	_ = g.Wait() // Ignore error since we're aggregating errors in errs
 
 	return utilerrors.NewAggregate(errs)
+}
+
+// cleanCompactionSeals removes only the compaction seal taint. It is used when
+// the KubeVirtCompactAndScale profile is absent but another profile (for
+// example KubeVirtRelieveAndMigrate) is active: the relief profile still needs
+// its PreferNoSchedule soft taints, so cleanAllSoftTaints is too broad here.
+func (st *softTainter) cleanCompactionSeals(ctx context.Context, nodes []*corev1.Node) error {
+	var g errgroup.Group
+	g.SetLimit(20)
+
+	var mu sync.Mutex
+	var errs []error
+	collectErr := func(err error) {
+		if err != nil {
+			mu.Lock()
+			errs = append(errs, err)
+			mu.Unlock()
+		}
+	}
+
+	for _, node := range nodes {
+		node := node
+		g.Go(func() error {
+			collectErr(st.dropTaint(ctx, node, SealedNodeTaintKey, SealedNodeTaintValue))
+			return nil // aggregate instead of cancelling
+		})
+	}
+
+	_ = g.Wait()
+	return utilerrors.NewAggregate(errs)
+}
+
+// Compaction contract:
+//   1. The compactor only *seals* (NoSchedule taint) and *drains*. It never
+//      deletes machines or drains pods itself — the descheduler profile from
+//      plan 001 performs the evictions and KubeVirt performs live migrations.
+//   2. A sealed node that reaches zero migratable pods is left sealed and
+//      empty, ready for the Machine API / cluster-autoscaler / an operator to
+//      remove. This controller does not know how to delete a machine, and must
+//      not learn: machine provisioning is a different subsystem with different
+//      failure modes.
+//   3. Unsealing is always safe and always allowed: removing the taint returns
+//      the node to service without any data movement.
+//   4. If removal does not happen and the cluster later needs the capacity
+//      (pending pods that fit no ready node), the compactor unseals a node so
+//      the scheduler can use it again. Unsealing is always safe.
+
+// nodeDrainability describes whether a node can be sealed and removed.
+type nodeDrainability struct {
+	// migratablePods counts pods that can move elsewhere: pods with PVCs
+	// (live-migratable VMs) and ordinary pods.
+	migratablePods int
+	// blockedPods counts pods that cannot move: pods pinned to the node by
+	// hostPath storage, and virt-launcher pods whose VMI KubeVirt reports as
+	// non-migratable (LiveMigratable=False).
+	blockedPods int
+	// reason is a short human-readable explanation for logs and events.
+	reason string
+}
+
+// assessNodeDrainability inspects the pods currently assigned to node and
+// decides whether sealing it is safe.
+func (st *softTainter) assessNodeDrainability(ctx context.Context, node *corev1.Node) (nodeDrainability, error) {
+	result := nodeDrainability{}
+	pods := corev1.PodList{}
+	if err := st.client.List(ctx, &pods, client.MatchingFields{"spec.nodeName": node.Name}); err != nil {
+		return result, fmt.Errorf("unable to list pods on node %q: %v", node.Name, err)
+	}
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		// DaemonSet node agents (network, CSI, node-exporter, ...) almost
+		// always mount hostPath but are not workloads that migrate: they run on
+		// every node and go away with the machine. Counting them as blockers
+		// would make every node permanently undrainable.
+		if desutils.IsDaemonsetPod(pod.OwnerReferences) {
+			continue
+		}
+		nonMigratable, err := st.hasNonMigratableVMI(ctx, pod)
+		if err != nil {
+			return result, err
+		}
+		if nonMigratable {
+			result.blockedPods++
+			continue
+		}
+		if hasLocalStorage(pod) {
+			result.blockedPods++
+			continue
+		}
+		result.migratablePods++
+	}
+	if result.blockedPods > 0 {
+		result.reason = fmt.Sprintf("%d pod(s) cannot be migrated (hostPath storage or VMI reports LiveMigratable=False)", result.blockedPods)
+	}
+	return result, nil
+}
+
+// hasLocalStorage reports whether the pod is pinned to its node by hostPath
+// storage. emptyDir is deliberately excluded: it is node-local scratch space
+// that KubeVirt regenerates on the target node during a live migration, so a
+// VMI backed by emptyDir migrates fine. Every virt-launcher pod carries
+// several emptyDir volumes, so treating emptyDir as unmigratable would make
+// every KubeVirt node undrainable and the compactor would never seal one.
+func hasLocalStorage(pod *corev1.Pod) bool {
+	for _, volume := range pod.Spec.Volumes {
+		if volume.HostPath != nil {
+			return true
+		}
+	}
+	return false
+}
+
+const (
+	// vmiAnnotationKey is the annotation KubeVirt sets on a virt-launcher pod
+	// to point at the VMI it runs (same constant the vendored
+	// kubevirtmigrationaware plugin uses).
+	vmiAnnotationKey = "kubevirt.io/domain"
+)
+
+// vmiGVK is the GroupVersionKind of a KubeVirt VirtualMachineInstance.
+var vmiGVK = schema.GroupVersionKind{Group: "kubevirt.io", Version: "v1", Kind: "VirtualMachineInstance"}
+
+// hasNonMigratableVMI reports whether pod is a virt-launcher whose VMI is
+// explicitly reported by KubeVirt as non-migratable (LiveMigratable=False).
+// The pinned KubevirtMigrationAware plugin only blocks in-progress migrations
+// and applies a post-migration cooldown; it does not look at this condition,
+// so the compactor has to check it itself before sealing a node. Missing VMIs,
+// non-virt-launcher pods and lookup errors fail open: the pod is not treated
+// as a blocker here (the descheduler's own filter still applies).
+func (st *softTainter) hasNonMigratableVMI(ctx context.Context, pod *corev1.Pod) (bool, error) {
+	vmiName, ok := pod.Annotations[vmiAnnotationKey]
+	if !ok || vmiName == "" || st.apiReader == nil {
+		return false, nil
+	}
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(vmiGVK)
+	if err := st.apiReader.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: vmiName}, u); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("unable to read VMI %s/%s: %v", pod.Namespace, vmiName, err)
+	}
+	conditions, found, err := unstructured.NestedSlice(u.Object, "status", "conditions")
+	if err != nil || !found {
+		return false, nil
+	}
+	for _, raw := range conditions {
+		cond, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if cond["type"] == "LiveMigratable" && cond["status"] == "False" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// podsOnNode returns the pods currently assigned to node.
+func (st *softTainter) podsOnNode(ctx context.Context, nodeName string) ([]*corev1.Pod, error) {
+	podList := corev1.PodList{}
+	if err := st.client.List(ctx, &podList, client.MatchingFields{"spec.nodeName": nodeName}); err != nil {
+		return nil, fmt.Errorf("unable to list pods on node %q: %v", nodeName, err)
+	}
+	pods := make([]*corev1.Pod, 0, len(podList.Items))
+	for i := range podList.Items {
+		pods = append(pods, &podList.Items[i])
+	}
+	return pods, nil
+}
+
+// podsAssignedToNodeIndexer snapshots the assigned pods and returns a
+// descheduler-style indexer so NodeFit can evaluate whether a pending pod has
+// room on a candidate node.
+func (st *softTainter) podsAssignedToNodeIndexer(ctx context.Context) (podutil.GetPodsAssignedToNodeFunc, error) {
+	pods := corev1.PodList{}
+	if err := st.client.List(ctx, &pods); err != nil {
+		return nil, fmt.Errorf("unable to list pods: %v", err)
+	}
+	byNode := map[string][]*corev1.Pod{}
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if pod.Spec.NodeName == "" {
+			continue
+		}
+		byNode[pod.Spec.NodeName] = append(byNode[pod.Spec.NodeName], pod)
+	}
+	return func(nodeName string, filter podutil.FilterFunc) ([]*corev1.Pod, error) {
+		var result []*corev1.Pod
+		for _, pod := range byNode[nodeName] {
+			if filter == nil || filter(pod) {
+				result = append(result, pod)
+			}
+		}
+		return result, nil
+	}, nil
+}
+
+// hasPendingPodsWithoutCapacity returns true when at least one Pending,
+// unassigned pod cannot fit on any of the given (ready, unsealed) nodes.
+func (st *softTainter) hasPendingPodsWithoutCapacity(ctx context.Context, ready []*corev1.Node) (bool, error) {
+	pods := corev1.PodList{}
+	if err := st.client.List(ctx, &pods); err != nil {
+		return false, fmt.Errorf("unable to list pods: %v", err)
+	}
+	indexer, err := st.podsAssignedToNodeIndexer(ctx)
+	if err != nil {
+		return false, err
+	}
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if pod.Status.Phase != corev1.PodPending || pod.Spec.NodeName != "" {
+			continue
+		}
+		if !nodeutil.PodFitsAnyNode(indexer, pod, ready) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// requestedUsagesForNodes returns, for every node, the sum of the pod resource
+// requests for the resources the compaction thresholds care about. Unlike the
+// LowNodeUtilization path this never consults Prometheus: HighNodeUtilization
+// packs on requested resources.
+func (st *softTainter) requestedUsagesForNodes(ctx context.Context, nodes []*corev1.Node) (map[string]api.ReferencedResourceList, error) {
+	resourceNames := getResourceNames(st.args.thresholds)
+	usages := make(map[string]api.ReferencedResourceList, len(nodes))
+	for _, node := range nodes {
+		pods, err := st.podsOnNode(ctx, node.Name)
+		if err != nil {
+			return nil, err
+		}
+		// Succeeded and Failed pods no longer hold resources; counting them
+		// would make a node look busier than it is and hide it from compaction.
+		active := make([]*corev1.Pod, 0, len(pods))
+		for _, pod := range pods {
+			if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+				continue
+			}
+			active = append(active, pod)
+		}
+		pods = active
+		usage := api.ReferencedResourceList{}
+		for _, resourceName := range resourceNames {
+			if resourceName == corev1.ResourcePods {
+				usage[resourceName] = resource.NewQuantity(int64(len(pods)), resource.DecimalSI)
+				continue
+			}
+			total := resource.NewQuantity(0, resource.DecimalSI)
+			for _, pod := range pods {
+				quantity := desutils.GetResourceRequestQuantity(pod, resourceName)
+				total.Add(quantity)
+			}
+			usage[resourceName] = total
+		}
+		usages[node.Name] = usage
+	}
+	return usages, nil
+}
+
+// compactionCandidates returns the schedulable nodes that are below the
+// compaction packing threshold, sorted ascending by total usage: the emptiest
+// node is the best candidate to remove. Unlike LowNodeUtilization there is no
+// target threshold, so only the low span is consulted.
+func (st *softTainter) compactionCandidates(ctx context.Context, nodes []*corev1.Node) ([]*corev1.Node, error) {
+	if len(nodes) == 0 {
+		return nil, nil
+	}
+	usages, err := st.requestedUsagesForNodes(ctx, nodes)
+	if err != nil {
+		return nil, err
+	}
+	capacities := referencedResourceListForNodesCapacity(nodes)
+
+	usage, thresholds := assessNodesUsagesAndStaticThresholds(
+		usages,
+		capacities,
+		st.args.thresholds,
+		// HighNodeUtilization has no target threshold; the second span is
+		// never consulted on this path.
+		nil,
+	)
+
+	nodesMap := make(map[string]*corev1.Node, len(nodes))
+	for _, node := range nodes {
+		nodesMap[node.Name] = node
+	}
+
+	nodeGroups := classifier.Classify(
+		usage, thresholds,
+		// underutilized criteria: a node is a compaction candidate purely by
+		// being below the packing threshold, but only if it is Ready and
+		// schedulable.
+		func(nodeName string, usage, threshold api.ResourceThresholds) bool {
+			if !nodeutil.IsReady(nodesMap[nodeName]) {
+				return false
+			}
+			if nodeutil.IsNodeUnschedulable(nodesMap[nodeName]) {
+				return false
+			}
+			return isNodeBelowThreshold(usage, threshold)
+		},
+	)
+
+	candidates := make([]*corev1.Node, 0, len(nodeGroups[0]))
+	for nodeName := range nodeGroups[0] {
+		log.Info(
+			"Compaction: node is below the packing threshold",
+			"node", nodeName,
+			"usage", usages[nodeName],
+			"usagePercentage", normalizer.Round(usage[nodeName]),
+		)
+		candidates = append(candidates, nodesMap[nodeName])
+	}
+
+	// Sort ascending by total usage, mirroring sortNodesByUsage(nodes, true)
+	// in the descheduler's HighNodeUtilization plugin.
+	sort.Slice(candidates, func(i, j int) bool {
+		return totalUsageValue(usages[candidates[i].Name]) < totalUsageValue(usages[candidates[j].Name])
+	})
+
+	return candidates, nil
+}
+
+// totalUsageValue sums the usage quantities of a node, using milli-units for
+// CPU so that CPU and memory are not compared with wildly different scales.
+func totalUsageValue(usage api.ReferencedResourceList) int64 {
+	total := int64(0)
+	for resourceName, quantity := range usage {
+		if quantity == nil {
+			continue
+		}
+		if resourceName == corev1.ResourceCPU {
+			total += quantity.MilliValue()
+			continue
+		}
+		total += quantity.Value()
+	}
+	return total
+}
+
+// resolveMinCompactionReadyNodes returns the configured compaction floor, or the
+// default when the CR does not set it. A value below 1 is rejected at the API
+// level, so anything non-nil here is usable as-is.
+func resolveMinCompactionReadyNodes(pc *desv1.ProfileCustomizations) int32 {
+	if pc != nil && pc.DevMinCompactionReadyNodes != nil {
+		return *pc.DevMinCompactionReadyNodes
+	}
+	return defaultMinCompactionReadyNodes
+}
+
+// reconcileCompaction seals at most one underutilized, drainable KubeVirt node
+// per invocation, and unseals nodes that are no longer candidates.
+func (st *softTainter) reconcileCompaction(ctx context.Context, nodes []*corev1.Node) error {
+	// 1. Partition nodes into ready (Ready, schedulable, unsealed) and sealed.
+	var ready, sealed []*corev1.Node
+	for _, node := range nodes {
+		if !nodeutil.IsReady(node) {
+			continue
+		}
+		if nodeutil.IsNodeUnschedulable(node) {
+			continue
+		}
+		if taints.TaintExists(node.Spec.Taints, &corev1.Taint{Key: SealedNodeTaintKey, Value: SealedNodeTaintValue, Effect: corev1.TaintEffectNoSchedule}) {
+			sealed = append(sealed, node)
+			continue
+		}
+		ready = append(ready, node)
+	}
+
+	// 2. Unseal any sealed node that is no longer below the packing threshold:
+	//    the cluster now needs its capacity back. Unsealing is always safe, so
+	//    this runs before the floor check.
+	if err := st.unsealNodesAboveThreshold(ctx, ready, sealed); err != nil {
+		return err
+	}
+
+	// 3. Never go below the floor. This *pauses* compaction: it does not
+	//    unseal the remaining sealed nodes. Those are the drained, empty result
+	//    of the compaction already performed and are awaiting machine removal;
+	//    unsealing them here would restart the compaction on the next pass and
+	//    oscillate forever.
+	if int32(len(ready)+len(sealed)) <= st.args.minCompactionReadyNodes {
+		log.V(1).Info("Compaction: the configured floor is not below the number of KubeVirt nodes, so no node can ever be sealed", "nodes", len(ready)+len(sealed), "floor", st.args.minCompactionReadyNodes)
+	}
+	if int32(len(ready)) <= st.args.minCompactionReadyNodes {
+		log.Info("Compaction paused: not enough ready KubeVirt nodes", "ready", len(ready), "floor", st.args.minCompactionReadyNodes)
+		return nil
+	}
+
+	// 4. Sort candidates by usage ascending: the emptiest node is the best
+	//    candidate to remove.
+	candidates, err := st.compactionCandidates(ctx, ready)
+	if err != nil {
+		return err
+	}
+	if len(candidates) == 0 {
+		log.Info("Compaction: no node below the packing threshold, nothing to seal")
+		return nil
+	}
+
+	// 5. Seal at most one node, and only if it is fully drainable.
+	for _, candidate := range candidates {
+		drainability, err := st.assessNodeDrainability(ctx, candidate)
+		if err != nil {
+			return err
+		}
+		if drainability.blockedPods > 0 {
+			log.Info("Compaction: skipping node", "node", candidate.Name, "reason", drainability.reason)
+			continue
+		}
+		updated, err := AddOrUpdateTaint(ctx, st.client, candidate, SealedNodeTaintKey, SealedNodeTaintValue, corev1.TaintEffectNoSchedule)
+		if err != nil {
+			return err
+		}
+		if updated {
+			log.Info("Compaction: sealed node for removal", "node", candidate.Name, "migratablePods", drainability.migratablePods)
+		}
+		return nil
+	}
+
+	log.Info("Compaction: every candidate has non-migratable pods, nothing to seal")
+	return nil
+}
+
+// unsealNodesAboveThreshold removes the sealed taint from nodes that are no
+// longer below the compaction packing threshold: their capacity is needed
+// again, and unsealing is always safe.
+func (st *softTainter) unsealNodesAboveThreshold(ctx context.Context, ready, sealed []*corev1.Node) error {
+	if len(sealed) == 0 {
+		return nil
+	}
+	// A drained sealed node always looks "below threshold", so its own usage can
+	// never be the trigger to unseal it. If pending pods have nowhere to go on
+	// the ready nodes, capacity is genuinely needed: release one sealed node and
+	// let the scheduler use it. One per reconcile keeps the change gradual.
+	needsCapacity, err := st.hasPendingPodsWithoutCapacity(ctx, ready)
+	if err != nil {
+		return err
+	}
+	if needsCapacity {
+		// Release the first sealed node. One per reconcile keeps the change
+		// gradual; the scheduler will place the pending pod wherever it fits.
+		victim := sealed[0]
+		removed, rerr := RemoveTaint(ctx, st.client, victim, SealedNodeTaintKey)
+		if rerr != nil {
+			return rerr
+		}
+		if removed {
+			log.Info("Compaction: unsealed node, pending pods need its capacity", "node", victim.Name)
+		}
+		return nil
+	}
+	// A sealed node is never a compaction candidate (it is excluded from
+	// "ready"), so compare it against the threshold explicitly.
+	below, err := st.compactionCandidates(ctx, sealed)
+	if err != nil {
+		return err
+	}
+	stillBelow := make(map[string]bool, len(below))
+	for _, node := range below {
+		stillBelow[node.Name] = true
+	}
+	for _, node := range sealed {
+		if stillBelow[node.Name] {
+			continue
+		}
+		removed, err := RemoveTaint(ctx, st.client, node, SealedNodeTaintKey)
+		if err != nil {
+			return err
+		}
+		if removed {
+			log.Info("Compaction: unsealed node, it is no longer below the packing threshold", "node", node.Name)
+		}
+	}
+	return nil
 }
 
 func (st *softTainter) reconcileInClusterSAToken() error {
@@ -510,7 +1068,7 @@ func (st *softTainter) addTaint(ctx context.Context, node *corev1.Node, k, v str
 		return err
 	}
 	if !taints.TaintExists(rNode.Spec.Taints, &corev1.Taint{Key: k, Value: v, Effect: corev1.TaintEffectPreferNoSchedule}) {
-		updated, err := AddOrUpdateSoftTaint(ctx, st.client, rNode, k, v)
+		updated, err := AddOrUpdateTaint(ctx, st.client, rNode, k, v, corev1.TaintEffectPreferNoSchedule)
 		if err != nil {
 			log.Error(err, "Failed adding soft taint to node, check RBAC", "node", rNode.Name, "taint", k)
 			return err
@@ -530,8 +1088,8 @@ func (st *softTainter) dropTaint(ctx context.Context, node *corev1.Node, k, v st
 	if err != nil {
 		return err
 	}
-	if taints.TaintExists(rNode.Spec.Taints, &corev1.Taint{Key: k, Value: v, Effect: corev1.TaintEffectPreferNoSchedule}) {
-		removed, err := RemoveSoftTaint(ctx, st.client, rNode, k)
+	if taints.TaintKeyExists(rNode.Spec.Taints, k) {
+		removed, err := RemoveTaint(ctx, st.client, rNode, k)
 		if err != nil {
 			log.Error(err, "Failed removing soft taint from node, check RBAC", "node", rNode.Name, "taint", k)
 			return err
@@ -574,6 +1132,24 @@ func RegisterReconciler(mgr manager.Manager, policyConfigFile string) error {
 	}
 	resyncPeriod := time.Duration(*des.Spec.DeschedulingIntervalSeconds) * time.Second
 
+	// The compaction path needs to list the pods assigned to a node, so index
+	// pods by spec.nodeName in the cache. This must be registered before the
+	// controller starts consuming the cache.
+	if err := mgr.GetFieldIndexer().IndexField(
+		context.Background(),
+		&corev1.Pod{},
+		"spec.nodeName",
+		func(rawObj client.Object) []string {
+			pod, ok := rawObj.(*corev1.Pod)
+			if !ok || pod.Spec.NodeName == "" {
+				return nil
+			}
+			return []string{pod.Spec.NodeName}
+		},
+	); err != nil {
+		return fmt.Errorf("unable to register spec.nodeName field index: %v", err)
+	}
+
 	// Create a new controller
 	c, err := controller.New(
 		"nodeclassification-controller",
@@ -582,6 +1158,7 @@ func RegisterReconciler(mgr manager.Manager, policyConfigFile string) error {
 			RateLimiter: TickLimitedControllerRateLimiter[reconcile.Request](resyncPeriod),
 			Reconciler: &softTainter{
 				client:                 mgr.GetClient(),
+				apiReader:              mgr.GetAPIReader(),
 				resyncPeriod:           resyncPeriod,
 				policyConfigFile:       policyConfigFile,
 				nodeUtilizationFactory: newNodeUtilizationFactory,

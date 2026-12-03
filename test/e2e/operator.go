@@ -42,6 +42,7 @@ import (
 const (
 	baseConf                                           = "base"
 	kubeVirtRelieveAndMigrateConf                      = "devKubeVirtRelieveAndMigrate"
+	kubeVirtCompactAndScaleConf                        = "kubeVirtCompactAndScale"
 	kubeVirtLabelKey                                   = "kubevirt.io/schedulable"
 	kubeVirtLabelValue                                 = "true"
 	workersLabelSelector                               = "node-role.kubernetes.io/worker="
@@ -65,6 +66,7 @@ const (
 var operatorConfigsAppliers = map[string]func(context.Context, *deschclient.Clientset) error{
 	baseConf:                      operatorConfigsApplier("assets/07_descheduler-operator.cr.yaml"),
 	kubeVirtRelieveAndMigrateConf: operatorConfigsApplier("assets/07_descheduler-operator.cr.devKubeVirtRelieveAndMigrate.yaml"),
+	kubeVirtCompactAndScaleConf:   operatorConfigsApplier("assets/07_descheduler-operator.cr.kubeVirtCompactAndScale.yaml"),
 }
 
 func operatorConfigsApplier(path string) func(context.Context, *deschclient.Clientset) error {
@@ -875,6 +877,8 @@ func tryRemovingTaintWithExpectedFailure(ctx context.Context, t testing.TB, clie
 	tryUpdatingTaintWithExpectation(ctx, t, clientSet, node, taint, false, false)
 }
 
+// Used by setupSoftTainterController, which does not need to preserve
+// pre-existing labels.
 func applyKubeVirtNodeLabel(ctx context.Context, kubeClient *k8sclient.Clientset) error {
 	nodes, err := kubeClient.CoreV1().Nodes().List(ctx, metav1.ListOptions{LabelSelector: workersLabelSelector})
 	if err != nil {
@@ -907,6 +911,71 @@ func dropKubeVirtNodeLabel(ctx context.Context, kubeClient *k8sclient.Clientset)
 		}
 	}
 	return nil
+}
+
+// snapshotKubeVirtNodeLabel records the current value of the KubeVirt
+// schedulable label on every worker node and applies the mocked value. The
+// returned function restores each node to its original value (deleting the
+// label only where it was absent), so a pre-existing label is never lost.
+func snapshotKubeVirtNodeLabel(ctx context.Context, kubeClient *k8sclient.Clientset) (restore func(), err error) {
+	nodes, err := kubeClient.CoreV1().Nodes().List(ctx, metav1.ListOptions{LabelSelector: workersLabelSelector})
+	if err != nil {
+		return nil, err
+	}
+
+	type original struct {
+		value  string
+		exists bool
+	}
+	originals := make(map[string]original, len(nodes.Items))
+	for _, node := range nodes.Items {
+		v, ok := node.Labels[kubeVirtLabelKey]
+		originals[node.Name] = original{value: v, exists: ok}
+	}
+
+	restore = func() {
+		// Best-effort: log failures, never panic, so cleanup does not mask the
+		// test result.
+		latest, lerr := kubeClient.CoreV1().Nodes().List(ctx, metav1.ListOptions{LabelSelector: workersLabelSelector})
+		if lerr != nil {
+			klog.Errorf("Failed listing nodes to restore %s label: %v", kubeVirtLabelKey, lerr)
+			return
+		}
+		for _, node := range latest.Items {
+			orig, ok := originals[node.Name]
+			if !ok {
+				continue
+			}
+			current, has := node.Labels[kubeVirtLabelKey]
+			if orig.exists {
+				if has && current == orig.value {
+					continue
+				}
+				node.Labels[kubeVirtLabelKey] = orig.value
+			} else {
+				if !has {
+					continue
+				}
+				delete(node.Labels, kubeVirtLabelKey)
+			}
+			if uerr := updateNodeAndRetryOnConflicts(ctx, kubeClient, &node, metav1.UpdateOptions{}); uerr != nil {
+				klog.Errorf("Failed restoring %s label on node %s: %v", kubeVirtLabelKey, node.Name, uerr)
+			}
+		}
+	}
+
+	for _, node := range nodes.Items {
+		if node.Labels[kubeVirtLabelKey] == kubeVirtLabelValue {
+			continue
+		}
+		node.Labels[kubeVirtLabelKey] = kubeVirtLabelValue
+		if uerr := updateNodeAndRetryOnConflicts(ctx, kubeClient, &node, metav1.UpdateOptions{}); uerr != nil {
+			// Restore whatever was already changed, then report the failure.
+			restore()
+			return nil, uerr
+		}
+	}
+	return restore, nil
 }
 
 func updateNodeAndRetryOnConflicts(ctx context.Context, kubeClient *k8sclient.Clientset, node *corev1.Node, opts metav1.UpdateOptions) error {
