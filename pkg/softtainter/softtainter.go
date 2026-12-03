@@ -630,8 +630,12 @@ func (st *softTainter) compactionCandidates(ctx context.Context, nodes []*corev1
 	nodeGroups := classifier.Classify(
 		usage, thresholds,
 		// underutilized criteria: a node is a compaction candidate purely by
-		// being below the packing threshold, but only if it is schedulable.
+		// being below the packing threshold, but only if it is Ready and
+		// schedulable.
 		func(nodeName string, usage, threshold api.ResourceThresholds) bool {
+			if !nodeutil.IsReady(nodesMap[nodeName]) {
+				return false
+			}
 			if nodeutil.IsNodeUnschedulable(nodesMap[nodeName]) {
 				return false
 			}
@@ -689,9 +693,12 @@ func resolveMinCompactionReadyNodes(pc *desv1.ProfileCustomizations) int32 {
 // reconcileCompaction seals at most one underutilized, drainable KubeVirt node
 // per invocation, and unseals nodes that are no longer candidates.
 func (st *softTainter) reconcileCompaction(ctx context.Context, nodes []*corev1.Node) error {
-	// 1. Partition nodes into ready (schedulable, unsealed) and sealed.
+	// 1. Partition nodes into ready (Ready, schedulable, unsealed) and sealed.
 	var ready, sealed []*corev1.Node
 	for _, node := range nodes {
+		if !nodeutil.IsReady(node) {
+			continue
+		}
 		if nodeutil.IsNodeUnschedulable(node) {
 			continue
 		}

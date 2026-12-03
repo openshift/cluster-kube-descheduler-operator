@@ -577,6 +577,17 @@ func countSealedNodes(t *testing.T, ctx context.Context, cl client.Client, names
 	return sealed
 }
 
+// notReady flips the NodeReady condition of node to false, modelling a node
+// that is present in the cluster but not reporting healthy.
+func notReady(node *corev1.Node) *corev1.Node {
+	for i := range node.Status.Conditions {
+		if node.Status.Conditions[i].Type == corev1.NodeReady {
+			node.Status.Conditions[i].Status = corev1.ConditionFalse
+		}
+	}
+	return node
+}
+
 func TestReconcileCompaction(t *testing.T) {
 	ctx := context.Background()
 
@@ -756,6 +767,42 @@ func TestReconcileCompaction(t *testing.T) {
 			expectedSealed:      []string{},
 			expectAtMostOneSeal: true,
 			mode:                deschedulerv1.Predictive,
+		},
+		{
+			description: "NotReady node does not count toward the floor: 3 nodes, 1 NotReady, floor 2, no seal",
+			nodes: []*corev1.Node{
+				buildCompactionNode("node1", "8", "16Gi", 110),
+				buildCompactionNode("node2", "8", "16Gi", 110),
+				notReady(buildCompactionNode("node3", "8", "16Gi", 110)),
+			},
+			pods: []*corev1.Pod{
+				buildCompactionPod("p1", "node1", "10m", "10Mi", pvcVolume),
+				buildCompactionPod("p2", "node2", "100m", "100Mi", pvcVolume),
+				buildCompactionPod("p3", "node3", "200m", "200Mi", pvcVolume),
+			},
+			testfile:            "policyWithKubeVirtCompactAndScale.yaml",
+			expectedSealed:      []string{},
+			expectAtMostOneSeal: true,
+		},
+		{
+			description: "NotReady node is never a seal candidate: 4 nodes, 1 NotReady and emptiest",
+			nodes: []*corev1.Node{
+				notReady(buildCompactionNode("node1", "8", "16Gi", 110)),
+				buildCompactionNode("node2", "8", "16Gi", 110),
+				buildCompactionNode("node3", "8", "16Gi", 110),
+				buildCompactionNode("node4", "8", "16Gi", 110),
+			},
+			pods: []*corev1.Pod{
+				// node1 is the emptiest but NotReady: it must be skipped and
+				// node2, the emptiest Ready node, sealed instead.
+				buildCompactionPod("p1", "node1", "10m", "10Mi", pvcVolume),
+				buildCompactionPod("p2", "node2", "100m", "100Mi", pvcVolume),
+				buildCompactionPod("p3", "node3", "200m", "200Mi", pvcVolume),
+				buildCompactionPod("p4", "node4", "300m", "300Mi", pvcVolume),
+			},
+			testfile:            "policyWithKubeVirtCompactAndScale.yaml",
+			expectedSealed:      []string{"node2"},
+			expectAtMostOneSeal: true,
 		},
 	}
 
