@@ -581,6 +581,16 @@ func (st *softTainter) requestedUsagesForNodes(ctx context.Context, nodes []*cor
 		if err != nil {
 			return nil, err
 		}
+		// Succeeded and Failed pods no longer hold resources; counting them
+		// would make a node look busier than it is and hide it from compaction.
+		active := make([]*corev1.Pod, 0, len(pods))
+		for _, pod := range pods {
+			if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+				continue
+			}
+			active = append(active, pod)
+		}
+		pods = active
 		usage := api.ReferencedResourceList{}
 		for _, resourceName := range resourceNames {
 			if resourceName == corev1.ResourcePods {

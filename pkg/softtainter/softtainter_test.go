@@ -736,6 +736,29 @@ func TestReconcileCompaction(t *testing.T) {
 			expectAtMostOneSeal: true,
 		},
 		{
+			description: "Succeeded pods do not count toward node usage: the node with only terminal pods is sealed",
+			nodes: []*corev1.Node{
+				buildCompactionNode("node1", "8", "16Gi", 110),
+				buildCompactionNode("node2", "8", "16Gi", 110),
+				buildCompactionNode("node3", "8", "16Gi", 110),
+			},
+			pods: []*corev1.Pod{
+				// node1's only pod has completed. Its requests are above the
+				// 20% threshold if counted, so without the phase filter node1
+				// would not be a candidate at all.
+				func() *corev1.Pod {
+					p := buildCompactionPod("done", "node1", "7", "15Gi", pvcVolume)
+					p.Status.Phase = corev1.PodSucceeded
+					return p
+				}(),
+				buildCompactionPod("p2", "node2", "100m", "100Mi", pvcVolume),
+				buildCompactionPod("p3", "node3", "200m", "200Mi", pvcVolume),
+			},
+			testfile:            "policyWithKubeVirtCompactAndScale.yaml",
+			expectedSealed:      []string{"node1"},
+			expectAtMostOneSeal: true,
+		},
+		{
 			description: "KubeVirtCompactAndScale absent: no seal is added and leftovers are cleaned up",
 			nodes: []*corev1.Node{
 				buildCompactionNode("node1", "8", "16Gi", 110),
