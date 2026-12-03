@@ -623,14 +623,12 @@ func testLongLifecycleProfile(t testing.TB, ctx context.Context, kubeClient *k8s
 // threshold or eviction limit) fails here.
 func testKubeVirtCompactAndScalePolicy(t testing.TB, ctx context.Context, kubeClient *k8sclient.Clientset, deschClient *deschclient.Clientset) {
 	// The operator rejects this profile unless it detects KubeVirt through the
-	// kubevirt.io/schedulable=true node label, so mock one and clean up after.
+	// kubevirt.io/schedulable=true node label, so mock one and restore the
+	// original values afterwards (a real KubeVirt cluster may already carry it).
 	g.By("Labelling worker nodes to mock a KubeVirt deployment")
-	o.Expect(applyKubeVirtNodeLabel(ctx, kubeClient)).To(o.Succeed())
-	defer func() {
-		if derr := dropKubeVirtNodeLabel(ctx, kubeClient); derr != nil {
-			klog.Errorf("Failed reverting KubeVirt node label: %v", derr)
-		}
-	}()
+	restoreLabels, err := snapshotKubeVirtNodeLabel(ctx, kubeClient)
+	o.Expect(err).NotTo(o.HaveOccurred())
+	defer restoreLabels()
 	nodes, err := kubeClient.CoreV1().Nodes().List(ctx, metav1.ListOptions{LabelSelector: kubeVirtLabelKey + "=" + kubeVirtLabelValue})
 	o.Expect(err).NotTo(o.HaveOccurred())
 	if len(nodes.Items) == 0 {
