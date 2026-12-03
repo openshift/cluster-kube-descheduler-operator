@@ -891,8 +891,8 @@ func (st *softTainter) unsealNodesAboveThreshold(ctx context.Context, ready, sea
 		return err
 	}
 	if needsCapacity {
-		// Pick the most utilized sealed node first so the released capacity is
-		// the most likely to actually satisfy the pending pods.
+		// Release the first sealed node. One per reconcile keeps the change
+		// gradual; the scheduler will place the pending pod wherever it fits.
 		victim := sealed[0]
 		removed, rerr := RemoveTaint(ctx, st.client, victim, SealedNodeTaintKey)
 		if rerr != nil {
