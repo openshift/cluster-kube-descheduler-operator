@@ -221,6 +221,16 @@ func (st *softTainter) Reconcile(ctx context.Context, request reconcile.Request)
 		return reconcile.Result{RequeueAfter: st.resyncPeriod}, nil
 	}
 
+	// A previous reconciliation may have sealed nodes for compaction. Now that
+	// KubeVirtCompactAndScale is gone, remove those NoSchedule seals; otherwise
+	// they would keep nodes unschedulable forever. Only the seal is removed:
+	// the PreferNoSchedule soft taints belong to this relief profile.
+	if !st.compactionEnabled {
+		if err := st.cleanCompactionSeals(ctx, nodeList); err != nil {
+			return reconcile.Result{}, err
+		}
+	}
+
 	st.args = &softTainterArgs{
 		useDeviationThresholds: lnargs.UseDeviationThresholds,
 		thresholds:             lnargs.Thresholds,
@@ -437,6 +447,36 @@ func (st *softTainter) cleanAllSoftTaints(ctx context.Context, nodes []*corev1.N
 
 	_ = g.Wait() // Ignore error since we're aggregating errors in errs
 
+	return utilerrors.NewAggregate(errs)
+}
+
+// cleanCompactionSeals removes only the compaction seal taint. It is used when
+// the KubeVirtCompactAndScale profile is absent but another profile (for
+// example KubeVirtRelieveAndMigrate) is active: the relief profile still needs
+// its PreferNoSchedule soft taints, so cleanAllSoftTaints is too broad here.
+func (st *softTainter) cleanCompactionSeals(ctx context.Context, nodes []*corev1.Node) error {
+	var g errgroup.Group
+	g.SetLimit(20)
+
+	var mu sync.Mutex
+	var errs []error
+	collectErr := func(err error) {
+		if err != nil {
+			mu.Lock()
+			errs = append(errs, err)
+			mu.Unlock()
+		}
+	}
+
+	for _, node := range nodes {
+		node := node
+		g.Go(func() error {
+			collectErr(st.dropTaint(ctx, node, SealedNodeTaintKey, SealedNodeTaintValue))
+			return nil // aggregate instead of cancelling
+		})
+	}
+
+	_ = g.Wait()
 	return utilerrors.NewAggregate(errs)
 }
 
