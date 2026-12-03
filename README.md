@@ -219,9 +219,17 @@ applies an adaptive, exponentially backed-off cooldown after each migration
 completes. The `DefaultEvictor` is configured with `nodeFit`, so a VM is only
 evicted when the scheduler has somewhere valid to place it.
 
-Unlike `CompactAndScale`, pods with local storage are **not** evictable: a VM
-backed by local storage cannot live-migrate, so evicting it would restart the
-workload rather than move it.
+Unlike `CompactAndScale`, this profile evicts virt-launcher pods that carry
+`emptyDir` scratch volumes: KubeVirt regenerates those volumes on the target
+node during a live migration, so `emptyDir` does not make a VMI non-migratable.
+Only `hostPath` storage pins a pod to its node; a VM backed by `hostPath`
+cannot live-migrate and is not evicted by this profile. The `EvictPodsWithLocalStorage`
+profile is therefore redundant here.
+
+The pinned `KubevirtMigrationAware` plugin blocks eviction while a migration is
+in progress and applies a post-migration cooldown; it does **not** verify that a
+VMI is migratable. The compactor refuses to seal a node whose virt-launcher
+pod's VMI reports `LiveMigratable=False` (see the compactor paragraph below).
 
 This profile sets the same nodeSelector (`kubevirt.io/schedulable=true`) as
 `KubeVirtRelieveAndMigrate`, limiting its action to nodes that are schedulable
@@ -244,10 +252,14 @@ utilized node with a `NoSchedule` taint
 (`compaction.descheduler.openshift.io/sealed=true`) so the scheduler cannot
 place migrated VMs back onto it. The compactor seals at most one node per
 descheduler cycle, only in `Automatic` mode, never seals a node that still hosts
-pods with local storage, and pauses once only the configured number of ready
+pods pinned by `hostPath` storage or a virt-launcher whose VMI reports
+`LiveMigratable=False`, and pauses once only the configured number of ready
 KubeVirt nodes remain (`devMinCompactionReadyNodes`, default 2).
 It does **not** delete machines: once a sealed node is empty, removal is up to
 the Machine API, the cluster autoscaler, or an operator.
+If removal does not happen and the cluster later needs the capacity (pending
+pods that fit no ready node), the compactor unseals a node so the scheduler can
+use it again.
 
 The profile exposes the following customizations:
 
