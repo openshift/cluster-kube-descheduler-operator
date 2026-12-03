@@ -1315,6 +1315,12 @@ func TestKubeVirtCompactAndScale(t *testing.T) {
 				spec.Profiles = []deschedulerv1.DeschedulerProfile{deschedulerv1.KubeVirtCompactAndScale, deschedulerv1.EvictPodsWithPVC, deschedulerv1.EvictPodsWithLocalStorage}
 			}),
 		},
+		{
+			name: "When combined with AffinityAndTaints, it should not force local storage eviction on other profiles",
+			descheduler: buildKubeDescheduler(func(spec *deschedulerv1.KubeDeschedulerSpec) {
+				spec.Profiles = []deschedulerv1.DeschedulerProfile{deschedulerv1.KubeVirtCompactAndScale, deschedulerv1.AffinityAndTaints}
+			}),
+		},
 	}
 
 	for _, tt := range tests {

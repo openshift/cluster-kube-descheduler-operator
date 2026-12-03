@@ -104,18 +104,6 @@ func BuildDeschedulingPolicy(descheduler *deschedulerv1.KubeDescheduler, protect
 		}
 	}
 
-	// The KubeVirt compaction profile treats local storage as evictable by
-	// default, matching KubeVirtRelieveAndMigrate. Every virt-launcher pod
-	// carries several emptyDir volumes as scratch space, and KubeVirt
-	// regenerates them on the target node during a live migration, so
-	// emptyDir never blocks a migration. KubevirtMigrationAware remains the
-	// authoritative guard: it rejects VMIs that report LiveMigratable=False,
-	// so a VMI is still never evicted when it cannot actually be migrated.
-	// This makes EvictPodsWithLocalStorage redundant for this profile.
-	if hasKubeVirtCompactAndScaleProfile(descheduler.Spec.Profiles) {
-		evictLocalStoragePods = true
-	}
-
 	for _, profileName := range descheduler.Spec.Profiles {
 		var profile *v1alpha2.DeschedulerProfile
 		var err error
@@ -144,8 +132,15 @@ func BuildDeschedulingPolicy(descheduler *deschedulerv1.KubeDescheduler, protect
 			// A VMI's PVC is its disk and is live-migratable, so this profile
 			// keeps PVC pods evictable: the generic ignorePvcPods default of
 			// true exists to protect non-KubeVirt PVC workloads and would
-			// disable VM migration entirely here.
-			profile, err = kubeVirtCompactAndScaleProfile(descheduler.Spec.ProfileCustomizations, includedNamespaces, excludedNamespaces, protectedNamespaces, false, evictLocalStoragePods)
+			// disable VM migration entirely here. Local storage (emptyDir) is
+			// likewise always evictable for this profile regardless of the
+			// EvictPodsWithLocalStorage modifier: every virt-launcher pod
+			// carries emptyDir scratch volumes that KubeVirt regenerates on the
+			// target node during a live migration, so emptyDir never blocks a
+			// migration. KubevirtMigrationAware remains the authoritative
+			// guard: it rejects VMIs that report LiveMigratable=False, so a VMI
+			// is still never evicted when it cannot actually be migrated.
+			profile, err = kubeVirtCompactAndScaleProfile(descheduler.Spec.ProfileCustomizations, includedNamespaces, excludedNamespaces, protectedNamespaces, false, true)
 		default:
 			err = fmt.Errorf("Profile %q not recognized", profileName)
 		}
