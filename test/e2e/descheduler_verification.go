@@ -302,7 +302,7 @@ var _ = g.Describe("[OTP][Operator][Serial] Descheduler Operator Functionality",
 			testLongLifecycleProfile(g.GinkgoTB(), ctx, kubeClient, deschClient)
 		})
 
-		g.It("should validate KubeVirtCompactAndScale policy shape [Disruptive][Slow][Timeout:5m]", func() {
+		g.It("should validate KubeVirtCompactAndScale policy shape [apigroup:operator.openshift.io][Disruptive][Slow][Timeout:5m]", func() {
 			g.By("Testing KubeVirtCompactAndScale policy shape")
 			testKubeVirtCompactAndScalePolicy(g.GinkgoTB(), ctx, kubeClient, deschClient)
 		})
