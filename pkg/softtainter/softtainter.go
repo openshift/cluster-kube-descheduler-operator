@@ -475,6 +475,13 @@ func (st *softTainter) assessNodeDrainability(ctx context.Context, node *corev1.
 	}
 	for i := range pods.Items {
 		pod := &pods.Items[i]
+		// DaemonSet node agents (network, CSI, node-exporter, ...) almost
+		// always mount hostPath but are not workloads that migrate: they run on
+		// every node and go away with the machine. Counting them as blockers
+		// would make every node permanently undrainable.
+		if desutils.IsDaemonsetPod(pod.OwnerReferences) {
+			continue
+		}
 		nonMigratable, err := st.hasNonMigratableVMI(ctx, pod)
 		if err != nil {
 			return result, err

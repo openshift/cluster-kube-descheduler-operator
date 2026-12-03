@@ -533,6 +533,13 @@ func buildCompactionPod(name, nodeName, cpu, memory string, volumes ...corev1.Vo
 	return pod
 }
 
+// buildDaemonSetPod builds a pod owned by a DaemonSet, as node agents are.
+func buildDaemonSetPod(name, nodeName string, volumes ...corev1.Volume) *corev1.Pod {
+	pod := buildCompactionPod(name, nodeName, "100m", "100Mi", volumes...)
+	pod.OwnerReferences = []metav1.OwnerReference{{Kind: "DaemonSet", Name: "node-agent", APIVersion: "apps/v1"}}
+	return pod
+}
+
 func sealedTaint() corev1.Taint {
 	return corev1.Taint{Key: SealedNodeTaintKey, Value: SealedNodeTaintValue, Effect: corev1.TaintEffectNoSchedule}
 }
@@ -1164,6 +1171,9 @@ func TestAssessNodeDrainability(t *testing.T) {
 		vmis               []*unstructured.Unstructured
 		expectedMigratable int
 		expectedBlocked    int
+		// expectUnaccountedPods marks cases where every pod on the node is
+		// intentionally excluded from both counts (e.g. DaemonSet node agents).
+		expectUnaccountedPods bool
 	}{
 		{
 			description: "pod with an emptyDir is still migratable, KubeVirt regenerates it on the target",
@@ -1237,6 +1247,33 @@ func TestAssessNodeDrainability(t *testing.T) {
 			expectedMigratable: 1,
 			expectedBlocked:    0,
 		},
+		{
+			description: "DaemonSet pod with hostPath is not a blocker",
+			pods: []*corev1.Pod{
+				buildDaemonSetPod("node-agent", "node1", hostPathVolume),
+			},
+			expectedMigratable:    0,
+			expectedBlocked:       0,
+			expectUnaccountedPods: true,
+		},
+		{
+			description: "DaemonSet node agent does not hide a real hostPath VM workload",
+			pods: []*corev1.Pod{
+				buildDaemonSetPod("node-agent", "node1", hostPathVolume),
+				buildCompactionPod("vm", "node1", "100m", "100Mi", hostPathVolume),
+			},
+			expectedMigratable: 0,
+			expectedBlocked:    1,
+		},
+		{
+			description: "DaemonSet pod with emptyDir is not counted",
+			pods: []*corev1.Pod{
+				buildDaemonSetPod("node-agent", "node1", emptyDirVolume),
+			},
+			expectedMigratable:    0,
+			expectedBlocked:       0,
+			expectUnaccountedPods: true,
+		},
 	}
 
 	for _, tc := range tests {
@@ -1289,7 +1326,7 @@ func TestAssessNodeDrainability(t *testing.T) {
 			if len(podsOnNode) != expectedOnNode {
 				t.Fatalf("field index did not observe the pods on node1: got %d, want %d", len(podsOnNode), expectedOnNode)
 			}
-			if expectedOnNode > 0 && drainability.migratablePods+drainability.blockedPods == 0 {
+			if expectedOnNode > 0 && !tc.expectUnaccountedPods && drainability.migratablePods+drainability.blockedPods == 0 {
 				t.Fatalf("drainability saw no pods even though node1 has %d", expectedOnNode)
 			}
 		})
