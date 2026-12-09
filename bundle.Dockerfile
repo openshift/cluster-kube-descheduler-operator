@@ -5,8 +5,8 @@ COPY . .
 RUN mkdir licenses
 COPY ./LICENSE licenses/.
 
-ARG OPERATOR_IMAGE=registry.redhat.io/kube-descheduler-operator/kube-descheduler-rhel9-operator@sha256:0d3a3f35891dc7a660eebaeb7e88f995a4cfad567001b3f83383e19685928ce3
-ARG SOFTTAINER_IMAGE=registry.redhat.io/kube-descheduler-operator/kube-descheduler-rhel9-operator@sha256:0d3a3f35891dc7a660eebaeb7e88f995a4cfad567001b3f83383e19685928ce3
+ARG OPERATOR_IMAGE=registry.redhat.io/kube-descheduler-operator/kube-descheduler-rhel9-operator@sha256:9927dabf3429c51675a490d979ca392e9afe5de723d37e4c09075e9106d89bcc
+ARG SOFTTAINER_IMAGE=registry.redhat.io/kube-descheduler-operator/kube-descheduler-rhel9-operator@sha256:9927dabf3429c51675a490d979ca392e9afe5de723d37e4c09075e9106d89bcc
 # artificial distance to avoid rebase conflicts when the operand and the operator image gets updated at the same time
 #
 #
