@@ -190,6 +190,11 @@ func (in *ProfileCustomizations) DeepCopyInto(out *ProfileCustomizations) {
 		*out = new(int32)
 		**out = **in
 	}
+	if in.NodeAffinityType != nil {
+		in, out := &in.NodeAffinityType, &out.NodeAffinityType
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	in.Namespaces.DeepCopyInto(&out.Namespaces)
 	if in.DevLowNodeUtilizationThresholds != nil {
 		in, out := &in.DevLowNodeUtilizationThresholds, &out.DevLowNodeUtilizationThresholds

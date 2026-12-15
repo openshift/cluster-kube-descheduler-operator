@@ -112,6 +112,46 @@ func TestAffinityAndTaints(t *testing.T) {
 			}),
 		},
 		{
+			name: "When nodeAffinityType prefers preferred, it should configure RemovePodsViolatingNodeAffinity with preferred",
+			descheduler: buildKubeDescheduler(func(spec *deschedulerv1.KubeDeschedulerSpec) {
+				spec.Profiles = []deschedulerv1.DeschedulerProfile{deschedulerv1.AffinityAndTaints}
+				spec.ProfileCustomizations = &deschedulerv1.ProfileCustomizations{
+					NodeAffinityType: []string{"preferredDuringSchedulingIgnoredDuringExecution"},
+				}
+			}),
+		},
+		{
+			name: "When nodeAffinityType sets both types, it should configure RemovePodsViolatingNodeAffinity with both",
+			descheduler: buildKubeDescheduler(func(spec *deschedulerv1.KubeDeschedulerSpec) {
+				spec.Profiles = []deschedulerv1.DeschedulerProfile{deschedulerv1.AffinityAndTaints}
+				spec.ProfileCustomizations = &deschedulerv1.ProfileCustomizations{
+					NodeAffinityType: []string{"requiredDuringSchedulingIgnoredDuringExecution", "preferredDuringSchedulingIgnoredDuringExecution"},
+				}
+			}),
+		},
+		{
+			name: "When nodeAffinityType is unknown, it should return error",
+			descheduler: buildKubeDescheduler(func(spec *deschedulerv1.KubeDeschedulerSpec) {
+				spec.Profiles = []deschedulerv1.DeschedulerProfile{deschedulerv1.AffinityAndTaints}
+				spec.ProfileCustomizations = &deschedulerv1.ProfileCustomizations{
+					NodeAffinityType: []string{"bogus"},
+				}
+			}),
+			expectError:      true,
+			expectedErrorMsg: `unknown nodeAffinityType "bogus", only "requiredDuringSchedulingIgnoredDuringExecution" and "preferredDuringSchedulingIgnoredDuringExecution" are supported`,
+		},
+		{
+			name: "When nodeAffinityType contains duplicates, it should return error",
+			descheduler: buildKubeDescheduler(func(spec *deschedulerv1.KubeDeschedulerSpec) {
+				spec.Profiles = []deschedulerv1.DeschedulerProfile{deschedulerv1.AffinityAndTaints}
+				spec.ProfileCustomizations = &deschedulerv1.ProfileCustomizations{
+					NodeAffinityType: []string{"requiredDuringSchedulingIgnoredDuringExecution", "requiredDuringSchedulingIgnoredDuringExecution"},
+				}
+			}),
+			expectError:      true,
+			expectedErrorMsg: `duplicate nodeAffinityType "requiredDuringSchedulingIgnoredDuringExecution"`,
+		},
+		{
 			name: "When all options are specified, it should generate profile with all customizations",
 			descheduler: buildKubeDescheduler(func(spec *deschedulerv1.KubeDeschedulerSpec) {
 				spec.Profiles = []deschedulerv1.DeschedulerProfile{deschedulerv1.AffinityAndTaints, deschedulerv1.EvictPodsWithPVC, deschedulerv1.EvictPodsWithLocalStorage}

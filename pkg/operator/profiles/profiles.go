@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/descheduler/pkg/framework/plugins/removepodsviolatingnodeaffinity"
 	"sigs.k8s.io/descheduler/pkg/framework/plugins/removepodsviolatingnodetaints"
 	"sigs.k8s.io/descheduler/pkg/framework/plugins/removepodsviolatingtopologyspreadconstraint"
+	"sigs.k8s.io/descheduler/pkg/utils"
 )
 
 const kubeVirtShedulableLabelSelector = "kubevirt.io/schedulable=true"
@@ -126,7 +127,36 @@ func BuildDeschedulingPolicy(descheduler *deschedulerv1.KubeDescheduler, protect
 	return policy, nil
 }
 
+var (
+	nodeAffinityTypeRequired  = string(utils.RequiredDuringSchedulingIgnoredDuringExecution)
+	nodeAffinityTypePreferred = string(utils.PreferredDuringSchedulingIgnoredDuringExecution)
+)
+
+func nodeAffinityTypes(profileCustomizations *deschedulerv1.ProfileCustomizations) ([]string, error) {
+	if profileCustomizations == nil || len(profileCustomizations.NodeAffinityType) == 0 {
+		return []string{nodeAffinityTypeRequired}, nil
+	}
+	seen := map[string]struct{}{}
+	for _, t := range profileCustomizations.NodeAffinityType {
+		switch t {
+		case nodeAffinityTypeRequired, nodeAffinityTypePreferred:
+		default:
+			return nil, fmt.Errorf("unknown nodeAffinityType %q, only %q and %q are supported", t, nodeAffinityTypeRequired, nodeAffinityTypePreferred)
+		}
+		if _, ok := seen[t]; ok {
+			return nil, fmt.Errorf("duplicate nodeAffinityType %q", t)
+		}
+		seen[t] = struct{}{}
+	}
+	return profileCustomizations.NodeAffinityType, nil
+}
+
 func affinityAndTaintsProfile(profileCustomizations *deschedulerv1.ProfileCustomizations, includedNamespaces, excludedNamespaces []string, ignorePVCPods, evictLocalStoragePods bool) (*v1alpha2.DeschedulerProfile, error) {
+	nodeAffinityTypesValue, err := nodeAffinityTypes(profileCustomizations)
+	if err != nil {
+		return nil, err
+	}
+
 	profile := &v1alpha2.DeschedulerProfile{
 		Name: string(deschedulerv1.AffinityAndTaints),
 		PluginConfigs: []v1alpha2.PluginConfig{
@@ -146,7 +176,7 @@ func affinityAndTaintsProfile(profileCustomizations *deschedulerv1.ProfileCustom
 				Name: removepodsviolatingnodeaffinity.PluginName,
 				Args: runtime.RawExtension{
 					Object: &removepodsviolatingnodeaffinity.RemovePodsViolatingNodeAffinityArgs{
-						NodeAffinityType: []string{"requiredDuringSchedulingIgnoredDuringExecution"},
+						NodeAffinityType: nodeAffinityTypesValue,
 					},
 				},
 			},

@@ -138,6 +138,20 @@ type ProfileCustomizations struct {
 	// +kubebuilder:validation:Format=duration
 	DevMaxMigrationCooldown *metav1.Duration `json:"devMaxMigrationCooldown,omitempty"`
 
+	// NodeAffinityType configures which node affinity types the RemovePodsViolatingNodeAffinity plugin considers.
+	// Only applicable for the AffinityAndTaints profile.
+	// Defaults to [requiredDuringSchedulingIgnoredDuringExecution].
+	//
+	// - requiredDuringSchedulingIgnoredDuringExecution: evicts pods that violate a required (hard) node affinity term.
+	// - preferredDuringSchedulingIgnoredDuringExecution: does NOT consider required (hard) node affinity terms. It only evicts pods that declare at least one preferred (soft) node affinity term, and only when some other node offers a strictly higher summed preferredAffinity weight than the node the pod currently runs on. Pods declaring only required affinity terms are never evicted by this mode.
+	//
+	// The configured types are evaluated independently and each may trigger an eviction (logical OR): setting both evicts pods matching either the required or the preferred check, it does not require both to match. The checks run in the order listed.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=2
+	// +kubebuilder:validation:XValidation:rule="self.all(t, t in ['requiredDuringSchedulingIgnoredDuringExecution','preferredDuringSchedulingIgnoredDuringExecution'])",message="nodeAffinityType entries must be one of requiredDuringSchedulingIgnoredDuringExecution, preferredDuringSchedulingIgnoredDuringExecution"
+	// +kubebuilder:validation:XValidation:rule="self.all(t, self.filter(x, x == t).size() == 1)",message="duplicate nodeAffinityType entries are not allowed"
+	NodeAffinityType []string `json:"nodeAffinityType,omitempty"`
+
 	// devMigrationHistoryWindow configures the migration history window for the KubevirtMigrationAware plugin.
 	// Only applicable for the KubeVirtRelieveAndMigrate profile.
 	// +kubebuilder:validation:Format=duration

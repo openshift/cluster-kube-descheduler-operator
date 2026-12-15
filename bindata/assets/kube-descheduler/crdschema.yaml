@@ -169,6 +169,26 @@ properties:
                   type: string
                 type: array
             type: object
+          nodeAffinityType:
+            description: |-
+              NodeAffinityType configures which node affinity types the RemovePodsViolatingNodeAffinity plugin considers.
+              Only applicable for the AffinityAndTaints profile.
+              Defaults to [requiredDuringSchedulingIgnoredDuringExecution].
+
+              - requiredDuringSchedulingIgnoredDuringExecution: evicts pods that violate a required (hard) node affinity term.
+              - preferredDuringSchedulingIgnoredDuringExecution: does NOT consider required (hard) node affinity terms. It only evicts pods that declare at least one preferred (soft) node affinity term, and only when some other node offers a strictly higher summed preferredAffinity weight than the node the pod currently runs on. Pods declaring only required affinity terms are never evicted by this mode.
+
+              The configured types are evaluated independently and each may trigger an eviction (logical OR): setting both evicts pods matching either the required or the preferred check, it does not require both to match. The checks run in the order listed.
+            items:
+              type: string
+            maxItems: 2
+            minItems: 1
+            type: array
+            x-kubernetes-validations:
+              - message: nodeAffinityType entries must be one of requiredDuringSchedulingIgnoredDuringExecution, preferredDuringSchedulingIgnoredDuringExecution
+                rule: self.all(t, t in ['requiredDuringSchedulingIgnoredDuringExecution','preferredDuringSchedulingIgnoredDuringExecution'])
+              - message: duplicate nodeAffinityType entries are not allowed
+                rule: self.all(t, self.filter(x, x == t).size() == 1)
           podLifetime:
             description: |-
               PodLifetime is the length of time after which pods should be evicted

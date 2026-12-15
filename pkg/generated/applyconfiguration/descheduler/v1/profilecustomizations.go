@@ -51,6 +51,15 @@ type ProfileCustomizationsApplyConfiguration struct {
 	// devMaxMigrationCooldown configures the maximum migration cooldown for the KubevirtMigrationAware plugin.
 	// Only applicable for the KubeVirtRelieveAndMigrate profile.
 	DevMaxMigrationCooldown *metav1.Duration `json:"devMaxMigrationCooldown,omitempty"`
+	// NodeAffinityType configures which node affinity types the RemovePodsViolatingNodeAffinity plugin considers.
+	// Only applicable for the AffinityAndTaints profile.
+	// Defaults to [requiredDuringSchedulingIgnoredDuringExecution].
+	//
+	// - requiredDuringSchedulingIgnoredDuringExecution: evicts pods that violate a required (hard) node affinity term.
+	// - preferredDuringSchedulingIgnoredDuringExecution: does NOT consider required (hard) node affinity terms. It only evicts pods that declare at least one preferred (soft) node affinity term, and only when some other node offers a strictly higher summed preferredAffinity weight than the node the pod currently runs on. Pods declaring only required affinity terms are never evicted by this mode.
+	//
+	// The configured types are evaluated independently and each may trigger an eviction (logical OR): setting both evicts pods matching either the required or the preferred check, it does not require both to match. The checks run in the order listed.
+	NodeAffinityType []string `json:"nodeAffinityType,omitempty"`
 	// devMigrationHistoryWindow configures the migration history window for the KubevirtMigrationAware plugin.
 	// Only applicable for the KubeVirtRelieveAndMigrate profile.
 	DevMigrationHistoryWindow *metav1.Duration `json:"devMigrationHistoryWindow,omitempty"`
@@ -163,5 +172,15 @@ func (b *ProfileCustomizationsApplyConfiguration) WithDevMaxMigrationCooldown(va
 // If called multiple times, the DevMigrationHistoryWindow field is set to the value of the last call.
 func (b *ProfileCustomizationsApplyConfiguration) WithDevMigrationHistoryWindow(value metav1.Duration) *ProfileCustomizationsApplyConfiguration {
 	b.DevMigrationHistoryWindow = &value
+	return b
+}
+
+// WithNodeAffinityType adds the given value to the NodeAffinityType field in the declarative configuration
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the NodeAffinityType field.
+func (b *ProfileCustomizationsApplyConfiguration) WithNodeAffinityType(values ...string) *ProfileCustomizationsApplyConfiguration {
+	for i := range values {
+		b.NodeAffinityType = append(b.NodeAffinityType, values[i])
+	}
 	return b
 }
