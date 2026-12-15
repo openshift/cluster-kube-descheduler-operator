@@ -1201,9 +1201,10 @@ func TestDeploymentScaling(t *testing.T) {
 
 func TestValidateDescheduler(t *testing.T) {
 	tests := []struct {
-		name        string
-		descheduler *deschedulerv1.KubeDescheduler
-		wantErr     bool
+		name           string
+		descheduler    *deschedulerv1.KubeDescheduler
+		wantErr        bool
+		expectedErrMsg string
 	}{
 		{
 			name: "Valid descheduler configuration",
@@ -1224,6 +1225,74 @@ func TestValidateDescheduler(t *testing.T) {
 				}
 			}),
 			wantErr: false,
+		},
+		{
+			name: "Valid descheduler with nodeAffinityType customized to preferred",
+			descheduler: buildKubeDeschedulerSpec(func(spec *deschedulerv1.KubeDeschedulerSpec) {
+				spec.DeschedulingIntervalSeconds = utilptr.To[int32](300)
+				spec.Profiles = []deschedulerv1.DeschedulerProfile{deschedulerv1.AffinityAndTaints}
+				spec.ProfileCustomizations = &deschedulerv1.ProfileCustomizations{
+					NodeAffinityType: []deschedulerv1.NodeAffinityType{deschedulerv1.PreferredDuringSchedulingIgnoredDuringExecution},
+				}
+			}),
+			wantErr: false,
+		},
+		{
+			name: "Valid descheduler with nodeAffinityType customized to required and preferred",
+			descheduler: buildKubeDeschedulerSpec(func(spec *deschedulerv1.KubeDeschedulerSpec) {
+				spec.DeschedulingIntervalSeconds = utilptr.To[int32](300)
+				spec.Profiles = []deschedulerv1.DeschedulerProfile{deschedulerv1.AffinityAndTaints}
+				spec.ProfileCustomizations = &deschedulerv1.ProfileCustomizations{
+					NodeAffinityType: []deschedulerv1.NodeAffinityType{
+						deschedulerv1.RequiredDuringSchedulingIgnoredDuringExecution,
+						deschedulerv1.PreferredDuringSchedulingIgnoredDuringExecution,
+					},
+				}
+			}),
+			wantErr: false,
+		},
+		{
+			name: "Invalid descheduler with unknown nodeAffinityType value",
+			descheduler: buildKubeDeschedulerSpec(func(spec *deschedulerv1.KubeDeschedulerSpec) {
+				spec.DeschedulingIntervalSeconds = utilptr.To[int32](300)
+				spec.Profiles = []deschedulerv1.DeschedulerProfile{deschedulerv1.AffinityAndTaints}
+				spec.ProfileCustomizations = &deschedulerv1.ProfileCustomizations{
+					NodeAffinityType: []deschedulerv1.NodeAffinityType{"UnknownAffinityType"},
+				}
+			}),
+			wantErr:        true,
+			expectedErrMsg: "should be one of",
+		},
+		{
+			name: "Invalid descheduler with more nodeAffinityType entries than allowed",
+			descheduler: buildKubeDeschedulerSpec(func(spec *deschedulerv1.KubeDeschedulerSpec) {
+				spec.DeschedulingIntervalSeconds = utilptr.To[int32](300)
+				spec.Profiles = []deschedulerv1.DeschedulerProfile{deschedulerv1.AffinityAndTaints}
+				spec.ProfileCustomizations = &deschedulerv1.ProfileCustomizations{
+					NodeAffinityType: []deschedulerv1.NodeAffinityType{
+						deschedulerv1.RequiredDuringSchedulingIgnoredDuringExecution,
+						deschedulerv1.PreferredDuringSchedulingIgnoredDuringExecution,
+						deschedulerv1.RequiredDuringSchedulingIgnoredDuringExecution,
+					},
+				}
+			}),
+			wantErr:        true,
+			expectedErrMsg: "should have at most 2 items",
+		},
+		{
+			name: "Invalid descheduler with duplicate nodeAffinityType values",
+			descheduler: buildKubeDeschedulerSpec(func(spec *deschedulerv1.KubeDeschedulerSpec) {
+				spec.DeschedulingIntervalSeconds = utilptr.To[int32](300)
+				spec.Profiles = []deschedulerv1.DeschedulerProfile{deschedulerv1.AffinityAndTaints}
+				spec.ProfileCustomizations = &deschedulerv1.ProfileCustomizations{
+					NodeAffinityType: []deschedulerv1.NodeAffinityType{
+						deschedulerv1.RequiredDuringSchedulingIgnoredDuringExecution,
+						deschedulerv1.RequiredDuringSchedulingIgnoredDuringExecution,
+					},
+				}
+			}),
+			wantErr:        true,
+			expectedErrMsg: "duplicate nodeAffinityType values are not allowed",
 		},
 		{
 			name: "Invalid descheduler with non-existing profile",
@@ -1265,6 +1334,12 @@ func TestValidateDescheduler(t *testing.T) {
 			t.Log(err)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("validateDeschedulerCR() error = %v, wantErr %v", err, tt.wantErr)
+				return
+			}
+			if tt.wantErr && tt.expectedErrMsg != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.expectedErrMsg) {
+					t.Errorf("validateDeschedulerCR() error message = %v, expectedErrMsg to contain %v", err, tt.expectedErrMsg)
+				}
 			}
 		})
 	}

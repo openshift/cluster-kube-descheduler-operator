@@ -118,6 +118,9 @@ This profile enables the [`RemovePodsViolatingInterPodAntiAffinity`](https://git
 [`RemovePodsViolatingNodeAffinity`](https://github.com/kubernetes-sigs/descheduler/#removepodsviolatingnodeaffinity), and
 [`RemovePodsViolatingNodeTaints`](https://github.com/kubernetes-sigs/descheduler/#removepodsviolatingnodetaints) strategies.
 
+The profile exposes the following customizations:
+- `nodeAffinityType`: Sets the node affinity constraint types considered for eviction by the RemovePodsViolatingNodeAffinity strategy. Supported values are `requiredDuringSchedulingIgnoredDuringExecution` and `preferredDuringSchedulingIgnoredDuringExecution` (both can be set at the same time). Defaults to `requiredDuringSchedulingIgnoredDuringExecution`. Preferred node affinity violations are evaluated against all nodes, so a pod may be evicted based on a preferred node that cannot currently host it.
+
 ### TopologyAndDuplicates
 This profile attempts to balance pod distribution based on topology constraint definitions and evicting duplicate copies
 of the same pod running on the same node. It enables the [`RemovePodsViolatingTopologySpreadConstraints`](https://github.com/kubernetes-sigs/descheduler/#removepodsviolatingtopologyspreadconstraint)
@@ -234,6 +237,7 @@ the `profileCustomizations` field:
 | `devMigrationCooldown` | `duration` | Sets the base cooldown period for the `KubevirtMigrationAware` plugin of the `KubeVirtRelieveAndMigrate` profile. After a VM migration completes, the plugin will not evict that VM again for at least this duration (subject to exponential backoff). Only applicable to the `KubeVirtRelieveAndMigrate` profile. |
 | `devMaxMigrationCooldown` | `duration` | Sets the upper bound on the exponential backoff cooldown for the `KubevirtMigrationAware` plugin of the `KubeVirtRelieveAndMigrate` profile. Regardless of how many migrations have occurred within the history window, the cooldown will not exceed this value. Only applicable to the `KubeVirtRelieveAndMigrate` profile. |
 | `devMigrationHistoryWindow` | `duration` | Sets the sliding time window used by the `KubevirtMigrationAware` plugin to count past migrations when computing the exponential backoff cooldown. Only applicable to the `KubeVirtRelieveAndMigrate` profile. |
+| `nodeAffinityType` | `[]string` | Sets the node affinity constraint types considered for eviction by the [RemovePodsViolatingNodeAffinity](https://github.com/kubernetes-sigs/descheduler#removepodsviolatingnodeaffinity) strategy of the `AffinityAndTaints` profile. Allowed values are `requiredDuringSchedulingIgnoredDuringExecution` and `preferredDuringSchedulingIgnoredDuringExecution` (both can be combined). Defaults to `["requiredDuringSchedulingIgnoredDuringExecution"]` |
 
 ## Prometheus query profiles
 The operator provides the following profiles:

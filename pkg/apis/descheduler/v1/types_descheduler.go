@@ -142,7 +142,43 @@ type ProfileCustomizations struct {
 	// Only applicable for the KubeVirtRelieveAndMigrate profile.
 	// +kubebuilder:validation:Format=duration
 	DevMigrationHistoryWindow *metav1.Duration `json:"devMigrationHistoryWindow,omitempty"`
+
+	// nodeAffinityType configures which node affinity constraint types the
+	// RemovePodsViolatingNodeAffinity strategy of the AffinityAndTaints profile
+	// considers for eviction:
+	// - requiredDuringSchedulingIgnoredDuringExecution: evicts pods that violate
+	//   a required (hard) node affinity term.
+	// - preferredDuringSchedulingIgnoredDuringExecution: does not consider
+	//   required (hard) node affinity terms. It only evicts pods that declare at
+	//   least one preferred (soft) node affinity term, and only when some other
+	//   node offers a strictly higher summed preferredAffinity weight than the
+	//   node the pod currently runs on. Pods declaring only required affinity
+	//   terms are never evicted by this mode.
+	// The configured types are evaluated independently (logical OR): a pod is
+	// evicted when it matches any of the configured checks.
+	// When unset, defaults to ["requiredDuringSchedulingIgnoredDuringExecution"].
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=2
+	// +kubebuilder:validation:XValidation:rule="self.all(p, self.filter(x, x == p).size() == 1)",message="duplicate nodeAffinityType values are not allowed"
+	NodeAffinityType []NodeAffinityType `json:"nodeAffinityType,omitempty"`
 }
+
+// NodeAffinityType is the type of node affinity constraint the
+// RemovePodsViolatingNodeAffinity strategy considers for eviction.
+// +kubebuilder:validation:Enum=requiredDuringSchedulingIgnoredDuringExecution;preferredDuringSchedulingIgnoredDuringExecution
+type NodeAffinityType string
+
+var (
+	// RequiredDuringSchedulingIgnoredDuringExecution considers pods violating
+	// requiredDuringSchedulingIgnoredDuringExecution ("hard") node affinity
+	// constraints for eviction.
+	RequiredDuringSchedulingIgnoredDuringExecution NodeAffinityType = "requiredDuringSchedulingIgnoredDuringExecution"
+
+	// PreferredDuringSchedulingIgnoredDuringExecution considers pods violating
+	// preferredDuringSchedulingIgnoredDuringExecution ("soft") node affinity
+	// constraints for eviction.
+	PreferredDuringSchedulingIgnoredDuringExecution NodeAffinityType = "preferredDuringSchedulingIgnoredDuringExecution"
+)
 
 type LowNodeUtilizationThresholdsType string
 

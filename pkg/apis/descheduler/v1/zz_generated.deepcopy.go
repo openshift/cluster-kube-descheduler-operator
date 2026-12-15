@@ -221,6 +221,11 @@ func (in *ProfileCustomizations) DeepCopyInto(out *ProfileCustomizations) {
 		*out = new(metav1.Duration)
 		**out = **in
 	}
+	if in.NodeAffinityType != nil {
+		in, out := &in.NodeAffinityType, &out.NodeAffinityType
+		*out = make([]NodeAffinityType, len(*in))
+		copy(*out, *in)
+	}
 	return
 }
 

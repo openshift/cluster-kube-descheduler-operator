@@ -302,9 +302,59 @@ var _ = g.Describe("[OTP][Operator][Serial] Descheduler Operator Functionality",
 			testLongLifecycleProfile(g.GinkgoTB(), ctx, kubeClient, deschClient)
 		})
 
-		g.It("should validate NodeAffinity strategy [Disruptive][Slow][Timeout:5m]", func() {
-			g.By("Testing NodeAffinity strategy")
-			testNodeAffinityStrategy(g.GinkgoTB(), ctx, kubeClient, deschClient)
+		g.It("should reject an unknown nodeAffinityType value [Slow][Timeout:5m]", func() {
+			g.By("Creating a KubeDescheduler CR with an unknown nodeAffinityType value")
+			invalidKD := buildKubeDescheduler(func(kd *descv1.KubeDescheduler) {
+				kd.Spec.Profiles = []descv1.DeschedulerProfile{descv1.AffinityAndTaints}
+				kd.Spec.ProfileCustomizations = &descv1.ProfileCustomizations{
+					NodeAffinityType: []descv1.NodeAffinityType{"UnknownAffinityType"},
+				}
+			})
+			_, err := deschClient.KubedeschedulersV1().KubeDeschedulers(operatorclient.OperatorNamespace).Create(ctx, invalidKD, metav1.CreateOptions{})
+			o.Expect(err).To(o.HaveOccurred(), "expected an unknown nodeAffinityType value to be rejected by the API server")
+			o.Expect(err.Error()).To(o.ContainSubstring("UnknownAffinityType"), "expected the rejection to reference the unsupported nodeAffinityType value")
+			klog.Infof("Unknown nodeAffinityType value correctly rejected by the API server")
+		})
+
+		g.It("should reject duplicate nodeAffinityType values [Slow][Timeout:5m]", func() {
+			g.By("Creating a KubeDescheduler CR with duplicate nodeAffinityType values")
+			duplicateKD := buildKubeDescheduler(func(kd *descv1.KubeDescheduler) {
+				kd.Spec.Profiles = []descv1.DeschedulerProfile{descv1.AffinityAndTaints}
+				kd.Spec.ProfileCustomizations = &descv1.ProfileCustomizations{
+					NodeAffinityType: []descv1.NodeAffinityType{
+						descv1.RequiredDuringSchedulingIgnoredDuringExecution,
+						descv1.RequiredDuringSchedulingIgnoredDuringExecution,
+					},
+				}
+			})
+			_, err := deschClient.KubedeschedulersV1().KubeDeschedulers(operatorclient.OperatorNamespace).Create(ctx, duplicateKD, metav1.CreateOptions{})
+			o.Expect(err).To(o.HaveOccurred(), "expected duplicate nodeAffinityType values to be rejected by the API server")
+			o.Expect(err.Error()).To(o.ContainSubstring("duplicate nodeAffinityType values are not allowed"), "expected the rejection to reference the duplicate nodeAffinityType validation rule")
+			klog.Infof("Duplicate nodeAffinityType values correctly rejected by the API server")
+		})
+
+		g.It("should validate default NodeAffinity strategy [Disruptive][Slow][Timeout:5m]", func() {
+			g.By("Testing NodeAffinity strategy with default (required only) nodeAffinityType")
+			err := createAndValidateKubeDeschedulerCR(ctx, kubeClient, deschClient, buildKubeDescheduler(func(kd *descv1.KubeDescheduler) {
+				kd.Spec.Profiles = []descv1.DeschedulerProfile{descv1.AffinityAndTaints}
+			}), "AffinityAndTaints profile")
+			o.Expect(err).NotTo(o.HaveOccurred(), "expected the default AffinityAndTaints profile to be generated and the operand to run stably")
+			klog.Infof("NodeAffinity strategy with default nodeAffinityType validated successfully")
+		})
+
+		g.It("should validate NodeAffinity strategy with required and preferred nodeAffinityType [Disruptive][Slow][Timeout:5m]", func() {
+			g.By("Testing NodeAffinity strategy with required and preferred nodeAffinityType")
+			err := createAndValidateKubeDeschedulerCR(ctx, kubeClient, deschClient, buildKubeDescheduler(func(kd *descv1.KubeDescheduler) {
+				kd.Spec.Profiles = []descv1.DeschedulerProfile{descv1.AffinityAndTaints}
+				kd.Spec.ProfileCustomizations = &descv1.ProfileCustomizations{
+					NodeAffinityType: []descv1.NodeAffinityType{
+						descv1.RequiredDuringSchedulingIgnoredDuringExecution,
+						descv1.PreferredDuringSchedulingIgnoredDuringExecution,
+					},
+				}
+			}), "AffinityAndTaints profile with required and preferred nodeAffinityType")
+			o.Expect(err).NotTo(o.HaveOccurred(), "expected the AffinityAndTaints profile with required and preferred nodeAffinityType to be generated and the operand to run stably")
+			klog.Infof("NodeAffinity strategy with required and preferred nodeAffinityType validated successfully")
 		})
 
 		g.It("should validate NodeTaint strategy [Disruptive][Slow][Timeout:5m]", func() {
@@ -627,15 +677,6 @@ func testRelatedImages(t testing.TB, ctx context.Context, kubeClient *k8sclient.
 	o.Expect(foundOperand).To(o.BeTrue(), "CSV should contain descheduler-operand related image")
 
 	klog.Infof("RelatedImages validation completed successfully - found %d images", len(relatedImages))
-}
-
-func testNodeAffinityStrategy(t testing.TB, ctx context.Context, kubeClient *k8sclient.Clientset, deschClient *deschclient.Clientset) {
-	err := createAndValidateKubeDeschedulerCR(ctx, kubeClient, deschClient, buildKubeDescheduler(func(kd *descv1.KubeDescheduler) {
-		kd.Spec.Profiles = []descv1.DeschedulerProfile{descv1.AffinityAndTaints}
-	}), "AffinityAndTaints profile")
-	o.Expect(err).NotTo(o.HaveOccurred())
-
-	klog.Infof("NodeAffinity strategy validated successfully")
 }
 
 func testNodeTaintStrategy(t testing.TB, ctx context.Context, kubeClient *k8sclient.Clientset, deschClient *deschclient.Clientset) {

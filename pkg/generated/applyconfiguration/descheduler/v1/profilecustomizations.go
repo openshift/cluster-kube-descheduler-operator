@@ -54,6 +54,13 @@ type ProfileCustomizationsApplyConfiguration struct {
 	// devMigrationHistoryWindow configures the migration history window for the KubevirtMigrationAware plugin.
 	// Only applicable for the KubeVirtRelieveAndMigrate profile.
 	DevMigrationHistoryWindow *metav1.Duration `json:"devMigrationHistoryWindow,omitempty"`
+	// nodeAffinityType configures which node affinity constraint types the
+	// RemovePodsViolatingNodeAffinity strategy of the AffinityAndTaints profile
+	// considers for eviction.
+	// Allowed values are "requiredDuringSchedulingIgnoredDuringExecution" and
+	// "preferredDuringSchedulingIgnoredDuringExecution". When unset, defaults to
+	// ["requiredDuringSchedulingIgnoredDuringExecution"].
+	NodeAffinityType []deschedulerv1.NodeAffinityType `json:"nodeAffinityType,omitempty"`
 }
 
 // ProfileCustomizationsApplyConfiguration constructs a declarative configuration of the ProfileCustomizations type for use with
@@ -163,5 +170,15 @@ func (b *ProfileCustomizationsApplyConfiguration) WithDevMaxMigrationCooldown(va
 // If called multiple times, the DevMigrationHistoryWindow field is set to the value of the last call.
 func (b *ProfileCustomizationsApplyConfiguration) WithDevMigrationHistoryWindow(value metav1.Duration) *ProfileCustomizationsApplyConfiguration {
 	b.DevMigrationHistoryWindow = &value
+	return b
+}
+
+// WithNodeAffinityType adds the given value to the NodeAffinityType field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the NodeAffinityType field.
+func (b *ProfileCustomizationsApplyConfiguration) WithNodeAffinityType(values ...deschedulerv1.NodeAffinityType) *ProfileCustomizationsApplyConfiguration {
+	for i := range values {
+		b.NodeAffinityType = append(b.NodeAffinityType, values[i])
+	}
 	return b
 }
