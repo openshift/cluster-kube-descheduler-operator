@@ -321,7 +321,7 @@ spec:
         - name: name
           value: validate-fbc
         - name: bundle
-          value: quay.io/konflux-ci/tekton-catalog/task-validate-fbc:0.4@sha256:3f907c4a956d36aaf2de783407a51759e9b62d045abe55f77679fcbb7a8e7665
+          value: quay.io/konflux-ci/tekton-catalog/task-validate-fbc:0.4@sha256:a56cd16c369df8920be875e94abbfb58624e19c185cbd79e427a1122ea0e7f07
         - name: kind
           value: task
         resolver: bundles
@@ -371,7 +371,7 @@ spec:
         - name: name
           value: fbc-fips-check-oci-ta
         - name: bundle
-          value: quay.io/konflux-ci/tekton-catalog/task-fbc-fips-check-oci-ta:0.1@sha256:c9a5ad4d58aae1dc887e4dfeb2b4567fb2dfb64dbb7f499381246d7f4743da61
+          value: quay.io/konflux-ci/tekton-catalog/task-fbc-fips-check-oci-ta:0.1@sha256:36f55002db3f5b21150616f393a23945b2e06374912d4bc9c69941f197534937
         - name: kind
           value: task
         resolver: bundles
@@ -412,7 +412,7 @@ spec:
         - name: name
           value: sast-crypto-scan-oci-ta
         - name: bundle
-          value: quay.io/konflux-ci/tekton-catalog/task-sast-crypto-scan-oci-ta:0.4.0@sha256:7eacd6d980d5bf1a3ecc9a70a54dcdb0524e7fec99f87098b693fa4bc00c7509
+          value: quay.io/konflux-ci/tekton-catalog/task-sast-crypto-scan-oci-ta:0.4.0@sha256:143132d80988af674530e38ec74cdf3ddec7f5b0768f07ab6f9fdecef1867812
       params:
       - name: image-digest
         value: $(tasks.build-image-index.results.IMAGE_DIGEST)
