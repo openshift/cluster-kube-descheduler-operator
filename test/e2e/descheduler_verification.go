@@ -179,13 +179,13 @@ var _ = g.Describe("[OTP][Operator][Serial] Descheduler Operator Functionality",
 	})
 
 	// OCP-76194
-	g.It("[OTP][Operator][Serial] should validate profile conflict validation [Slow][Timeout:15m]", func() {
+	g.It("[OTP][Operator][Serial] should validate profile conflict validation [Slow][Timeout:15m][apigroup:operator.openshift.io]", func() {
 		g.By("Testing profile conflict validation")
 		testProfileConflicts(g.GinkgoTB(), ctx, kubeClient, deschClient)
 	})
 
 	// OCP-83032
-	g.It("[OTP][Operator][Serial] should validate RelatedImages defined in CSV [Slow][Timeout:15m]", func() {
+	g.It("[OTP][Operator][Serial] should validate RelatedImages defined in CSV [Slow][Timeout:15m][apigroup:operator.openshift.io]", func() {
 		g.By("Testing RelatedImages defined in CSV")
 		if !isOperatorOLMInstallationEnabled() {
 			g.Skip("Skipping. The operator is not installed via OLM")
@@ -194,7 +194,7 @@ var _ = g.Describe("[OTP][Operator][Serial] Descheduler Operator Functionality",
 	})
 
 	// OCP-45694
-	g.It("[OTP][Operator][Serial] should validate must-gather OLM data collection [Slow][Disruptive][Timeout:15m]", func() {
+	g.It("[OTP][Operator][Serial] should validate must-gather OLM data collection [Slow][Disruptive][Timeout:15m][apigroup:operator.openshift.io]", func() {
 		g.By("Testing must-gather OLM data collection")
 		if !isOperatorOLMInstallationEnabled() {
 			g.Skip("Skipping. The operator is not installed via OLM")
@@ -202,42 +202,42 @@ var _ = g.Describe("[OTP][Operator][Serial] Descheduler Operator Functionality",
 		testOLMMustGatherData(g.GinkgoTB(), ctx, kubeClient)
 	})
 
-	g.It("[OTP][Operator][Serial] should create and remove soft tainter objects [Slow][Timeout:15m]", func() {
+	g.It("[OTP][Operator][Serial] should create and remove soft tainter objects [Slow][Timeout:15m][apigroup:operator.openshift.io]", func() {
 		g.By("Testing soft tainter controller lifecycle")
 		testSoftTainterController(g.GinkgoTB(), ctx, kubeClient)
 	})
 
-	g.It("[OTP][Operator][Serial] should validate soft tainter controller with VAP [Slow][Timeout:15m]", func() {
+	g.It("[OTP][Operator][Serial] should validate soft tainter controller with VAP [Slow][Timeout:15m][apigroup:operator.openshift.io]", func() {
 		g.By("Testing soft tainter controller with VAP")
 		testSoftTainterControllerWithVAP(g.GinkgoTB(), ctx, kubeClient)
 	})
 
-	g.It("[OTP][Operator][Serial] should deschedule pods correctly [Disruptive][Slow][Timeout:15m]", func() {
+	g.It("[OTP][Operator][Serial] should deschedule pods correctly [Disruptive][Slow][Timeout:15m][apigroup:operator.openshift.io]", func() {
 		g.By("Testing pod descheduling")
 		testPodDescheduling(g.GinkgoTB(), ctx, kubeClient)
 	})
 
-	g.It("[OTP][Operator][Serial] should have metrics service available [Slow][Timeout:15m]", func() {
+	g.It("[OTP][Operator][Serial] should have metrics service available [Slow][Timeout:15m][apigroup:operator.openshift.io]", func() {
 		g.By("Testing metrics service")
 		testMetricsService(g.GinkgoTB(), ctx, kubeClient)
 	})
 
-	g.It("[OTP][Operator][Serial] should have ServiceMonitor configured [Slow][Timeout:15m]", func() {
+	g.It("[OTP][Operator][Serial] should have ServiceMonitor configured [Slow][Timeout:15m][apigroup:operator.openshift.io]", func() {
 		g.By("Testing ServiceMonitor")
 		testServiceMonitor(g.GinkgoTB(), ctx, kubeClient)
 	})
 
-	g.It("[OTP][Operator][Serial] should have Prometheus target up [Slow][Timeout:15m]", func() {
+	g.It("[OTP][Operator][Serial] should have Prometheus target up [Slow][Timeout:15m][apigroup:operator.openshift.io]", func() {
 		g.By("Testing Prometheus target")
 		testPrometheusTarget(g.GinkgoTB(), ctx, kubeClient)
 	})
 
-	g.It("[OTP][Operator][Serial] should have metrics data available [Slow][Timeout:15m]", func() {
+	g.It("[OTP][Operator][Serial] should have metrics data available [Slow][Timeout:15m][apigroup:operator.openshift.io]", func() {
 		g.By("Testing metrics data")
 		testMetricsData(g.GinkgoTB(), ctx, kubeClient)
 	})
 
-	g.It("[OTP][Operator][Serial] should have NetworkPolicy for operand configured [Slow][Timeout:15m]", func() {
+	g.It("[OTP][Operator][Serial] should have NetworkPolicy for operand configured [Slow][Timeout:15m][apigroup:operator.openshift.io]", func() {
 		g.By("Testing NetworkPolicy for descheduler operand")
 		testNetworkPolicyForOperand(g.GinkgoTB(), ctx, kubeClient)
 	})
@@ -267,42 +267,42 @@ var _ = g.Describe("[OTP][Operator][Serial] Descheduler Operator Functionality",
 		})
 
 		// OCP-21205, OCP-36584
-		g.It("should validate PDB compliance during pod evictions [Disruptive][Slow][Timeout:5m]", func() {
+		g.It("should validate PDB compliance during pod evictions [Disruptive][Slow][Timeout:5m][apigroup:operator.openshift.io]", func() {
 			g.By("Testing PDB compliance during pod evictions")
 			testPDBCompliance(g.GinkgoTB(), ctx, kubeClient, deschClient)
 		})
 
 		// OCP-43277, OCP-50941, OCP-76158
-		g.It("should validate descheduler modes and eviction limits [Disruptive][Slow][Timeout:5m]", func() {
+		g.It("should validate descheduler modes and eviction limits [Disruptive][Slow][Timeout:5m][apigroup:operator.openshift.io]", func() {
 			g.By("Testing Predictive and Automatic modes with eviction limits")
 			testDeschedulerModes(g.GinkgoTB(), ctx, kubeClient, deschClient)
 		})
 
 		// OCP-37463, OCP-40055
-		g.It("should validate AffinityAndTaints and TopologyAndDuplicates profiles [Disruptive][Slow][Timeout:5m]", func() {
+		g.It("should validate AffinityAndTaints and TopologyAndDuplicates profiles [Disruptive][Slow][Timeout:5m][apigroup:operator.openshift.io]", func() {
 			g.By("Testing AffinityAndTaints and TopologyAndDuplicates profiles")
 			testAffinityAndTopologyProfiles(g.GinkgoTB(), ctx, kubeClient, deschClient)
 		})
 
 		// OCP-52303
-		g.It("should validate namespace include filtering [Disruptive][Slow][Timeout:5m]", func() {
+		g.It("should validate namespace include filtering [Disruptive][Slow][Timeout:5m][apigroup:operator.openshift.io]", func() {
 			g.By("Testing namespace include filtering")
 			testNamespaceIncludeFiltering(g.GinkgoTB(), ctx, kubeClient, deschClient)
 		})
 
 		// OCP-53058
-		g.It("should validate namespace exclude filtering [Disruptive][Slow][Timeout:5m]", func() {
+		g.It("should validate namespace exclude filtering [Disruptive][Slow][Timeout:5m][apigroup:operator.openshift.io]", func() {
 			g.By("Testing namespace exclude filtering")
 			testNamespaceExcludeFiltering(g.GinkgoTB(), ctx, kubeClient, deschClient)
 		})
 
 		// OCP-76422
-		g.It("should validate LongLifecycle profile behavior [Disruptive][Slow][Timeout:5m]", func() {
+		g.It("should validate LongLifecycle profile behavior [Disruptive][Slow][Timeout:5m][apigroup:operator.openshift.io]", func() {
 			g.By("Testing LongLifecycle profile behavior")
 			testLongLifecycleProfile(g.GinkgoTB(), ctx, kubeClient, deschClient)
 		})
 
-		g.It("should reject an unknown nodeAffinityType value [Slow][Timeout:5m]", func() {
+		g.It("should reject an unknown nodeAffinityType value [Slow][Timeout:5m][apigroup:operator.openshift.io]", func() {
 			g.By("Creating a KubeDescheduler CR with an unknown nodeAffinityType value")
 			invalidKD := buildKubeDescheduler(func(kd *descv1.KubeDescheduler) {
 				kd.Spec.Profiles = []descv1.DeschedulerProfile{descv1.AffinityAndTaints}
@@ -316,7 +316,7 @@ var _ = g.Describe("[OTP][Operator][Serial] Descheduler Operator Functionality",
 			klog.Infof("Unknown nodeAffinityType value correctly rejected by the API server")
 		})
 
-		g.It("should reject duplicate nodeAffinityType values [Slow][Timeout:5m]", func() {
+		g.It("should reject duplicate nodeAffinityType values [Slow][Timeout:5m][apigroup:operator.openshift.io]", func() {
 			g.By("Creating a KubeDescheduler CR with duplicate nodeAffinityType values")
 			duplicateKD := buildKubeDescheduler(func(kd *descv1.KubeDescheduler) {
 				kd.Spec.Profiles = []descv1.DeschedulerProfile{descv1.AffinityAndTaints}
@@ -333,7 +333,7 @@ var _ = g.Describe("[OTP][Operator][Serial] Descheduler Operator Functionality",
 			klog.Infof("Duplicate nodeAffinityType values correctly rejected by the API server")
 		})
 
-		g.It("should validate default NodeAffinity strategy [Disruptive][Slow][Timeout:5m]", func() {
+		g.It("should validate default NodeAffinity strategy [Disruptive][Slow][Timeout:5m][apigroup:operator.openshift.io]", func() {
 			g.By("Testing NodeAffinity strategy with default (required only) nodeAffinityType")
 			err := createAndValidateKubeDeschedulerCR(ctx, kubeClient, deschClient, buildKubeDescheduler(func(kd *descv1.KubeDescheduler) {
 				kd.Spec.Profiles = []descv1.DeschedulerProfile{descv1.AffinityAndTaints}
@@ -342,7 +342,7 @@ var _ = g.Describe("[OTP][Operator][Serial] Descheduler Operator Functionality",
 			klog.Infof("NodeAffinity strategy with default nodeAffinityType validated successfully")
 		})
 
-		g.It("should validate NodeAffinity strategy with required and preferred nodeAffinityType [Disruptive][Slow][Timeout:5m]", func() {
+		g.It("should validate NodeAffinity strategy with required and preferred nodeAffinityType [Disruptive][Slow][Timeout:5m][apigroup:operator.openshift.io]", func() {
 			g.By("Testing NodeAffinity strategy with required and preferred nodeAffinityType")
 			err := createAndValidateKubeDeschedulerCR(ctx, kubeClient, deschClient, buildKubeDescheduler(func(kd *descv1.KubeDescheduler) {
 				kd.Spec.Profiles = []descv1.DeschedulerProfile{descv1.AffinityAndTaints}
@@ -357,17 +357,17 @@ var _ = g.Describe("[OTP][Operator][Serial] Descheduler Operator Functionality",
 			klog.Infof("NodeAffinity strategy with required and preferred nodeAffinityType validated successfully")
 		})
 
-		g.It("should validate NodeTaint strategy [Disruptive][Slow][Timeout:5m]", func() {
+		g.It("should validate NodeTaint strategy [Disruptive][Slow][Timeout:5m][apigroup:operator.openshift.io]", func() {
 			g.By("Testing NodeTaint strategy")
 			testNodeTaintStrategy(g.GinkgoTB(), ctx, kubeClient, deschClient)
 		})
 
-		g.It("should validate InterPodAntiAffinity strategy [Disruptive][Slow][Timeout:5m]", func() {
+		g.It("should validate InterPodAntiAffinity strategy [Disruptive][Slow][Timeout:5m][apigroup:operator.openshift.io]", func() {
 			g.By("Testing InterPodAntiAffinity strategy")
 			testInterPodAntiAffinityStrategy(g.GinkgoTB(), ctx, kubeClient, deschClient)
 		})
 
-		g.It("should validate RemoveDuplicates strategy [Disruptive][Slow][Timeout:5m]", func() {
+		g.It("should validate RemoveDuplicates strategy [Disruptive][Slow][Timeout:5m][apigroup:operator.openshift.io]", func() {
 			g.By("Testing RemoveDuplicates strategy")
 			testRemoveDuplicatesStrategy(g.GinkgoTB(), ctx, kubeClient, deschClient)
 		})
