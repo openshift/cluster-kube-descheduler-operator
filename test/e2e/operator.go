@@ -810,7 +810,12 @@ func waitForDeploymentRollout(ctx context.Context, kubeClient *k8sclient.Clients
 		if deployment.Spec.Replicas != nil {
 			replicas = *deployment.Spec.Replicas
 		}
-		return deployment.Status.UpdatedReplicas == replicas && deployment.Status.AvailableReplicas == replicas, nil
+		// Require the total replica count to equal the spec as well: with a
+		// single-replica deployment the old pod still counts toward
+		// AvailableReplicas while the updated pod comes up, so without this
+		// check the wait can succeed while the old pod (without the patched
+		// env) is still serving.
+		return deployment.Status.Replicas == replicas && deployment.Status.UpdatedReplicas == replicas && deployment.Status.AvailableReplicas == replicas, nil
 	})
 }
 
