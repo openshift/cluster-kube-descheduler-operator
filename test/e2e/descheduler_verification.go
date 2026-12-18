@@ -73,7 +73,6 @@ const (
 	deschedulerLabel         = "app=descheduler"
 
 	// NetworkPolicy test constants
-	agnhostImage         = "registry.k8s.io/e2e-test-images/agnhost:2.55"
 	metricsPort          = "10258"
 	connectionTimeout    = "5s"
 	monitoringNamespace  = "openshift-monitoring"
@@ -114,14 +113,15 @@ func isOperatorPreInstalled(ctx context.Context, dynamicClient dynamic.Interface
 }
 
 // Ginkgo test specs for migrated OTP tests
-// Design: Two independent Describe blocks matching the component_proxy pattern
-// 1. Metrics and Service Tests - Full setup with default CR
-// 2. Profile and Strategy Tests - Full setup with CR lifecycle management
+// Design: A single Describe block registers the metrics/service specs and the
+// profile/strategy specs together; all specs share its BeforeEach/AfterEach
+// hooks. Tests that modify the KubeDescheduler CR manage their own CR
+// lifecycle via runProfileTest.
 
 // ============================================================================
-// DESCRIBE 1: Metrics and Service Tests - Full setup with default CR
+// DESCRIBE: Descheduler Operator - metrics, service and profile/strategy tests
 // ============================================================================
-var _ = g.Describe("[OTP][Operator][Serial] Descheduler Operator - Metrics and Service Tests", g.Serial, func() {
+var _ = g.Describe("[OTP][Operator][Serial] Descheduler Operator - Metrics and Service Tests [apigroup:operators.coreos.com]", g.Serial, func() {
 	var (
 		ctx           context.Context
 		cancelFnc     context.CancelFunc
@@ -411,7 +411,7 @@ func testProfileConflicts(t testing.TB, ctx context.Context, kubeClient *k8sclie
 	err := createKubeDeschedulerWithProfiles(ctx, deschClient, "test-conflict-1",
 		[]string{"EvictPodsWithPVC", "LongLifecycle", "LifecycleAndUtilization"})
 	o.Expect(err).To(o.HaveOccurred(), "Expected KubeDescheduler creation to fail with conflicting profiles")
-	o.Expect(err.Error()).To(o.ContainSubstring("cannot declare LongLifecycle and LifecycleAndUtilization profiles simultaneously"))
+	o.Expect(err.Error()).To(o.ContainSubstring("cannot declare LongLifecycle and LifecycleAndUtilization profiles simultaneously"), "expected the API server to reject conflicting LongLifecycle and LifecycleAndUtilization profiles")
 	klog.Infof("LongLifecycle + LifecycleAndUtilization conflict correctly rejected")
 
 	// Test 2: CompactAndScale + LifecycleAndUtilization should be rejected
@@ -419,7 +419,7 @@ func testProfileConflicts(t testing.TB, ctx context.Context, kubeClient *k8sclie
 	err = createKubeDeschedulerWithProfiles(ctx, deschClient, "test-conflict-2",
 		[]string{"AffinityAndTaints", "CompactAndScale", "LifecycleAndUtilization"})
 	o.Expect(err).To(o.HaveOccurred(), "Expected KubeDescheduler creation to fail with conflicting profiles")
-	o.Expect(err.Error()).To(o.ContainSubstring("cannot declare CompactAndScale and LifecycleAndUtilization profiles simultaneously"))
+	o.Expect(err.Error()).To(o.ContainSubstring("cannot declare CompactAndScale and LifecycleAndUtilization profiles simultaneously"), "expected the API server to reject conflicting CompactAndScale and LifecycleAndUtilization profiles")
 	klog.Infof("CompactAndScale + LifecycleAndUtilization conflict correctly rejected")
 
 	// Test 3: CompactAndScale + LongLifecycle should be rejected
@@ -427,7 +427,7 @@ func testProfileConflicts(t testing.TB, ctx context.Context, kubeClient *k8sclie
 	err = createKubeDeschedulerWithProfiles(ctx, deschClient, "test-conflict-3",
 		[]string{"AffinityAndTaints", "CompactAndScale", "LongLifecycle"})
 	o.Expect(err).To(o.HaveOccurred(), "Expected KubeDescheduler creation to fail with conflicting profiles")
-	o.Expect(err.Error()).To(o.ContainSubstring("cannot declare CompactAndScale and LongLifecycle profiles simultaneously"))
+	o.Expect(err.Error()).To(o.ContainSubstring("cannot declare CompactAndScale and LongLifecycle profiles simultaneously"), "expected the API server to reject conflicting CompactAndScale and LongLifecycle profiles")
 	klog.Infof("CompactAndScale + LongLifecycle conflict correctly rejected")
 
 	// Test 4: CompactAndScale + TopologyAndDuplicates should be rejected
@@ -435,7 +435,7 @@ func testProfileConflicts(t testing.TB, ctx context.Context, kubeClient *k8sclie
 	err = createKubeDeschedulerWithProfiles(ctx, deschClient, "test-conflict-4",
 		[]string{"AffinityAndTaints", "CompactAndScale", "TopologyAndDuplicates"})
 	o.Expect(err).To(o.HaveOccurred(), "Expected KubeDescheduler creation to fail with conflicting profiles")
-	o.Expect(err.Error()).To(o.ContainSubstring("cannot declare CompactAndScale and TopologyAndDuplicates profiles simultaneously"))
+	o.Expect(err.Error()).To(o.ContainSubstring("cannot declare CompactAndScale and TopologyAndDuplicates profiles simultaneously"), "expected the API server to reject conflicting CompactAndScale and TopologyAndDuplicates profiles")
 	klog.Infof("CompactAndScale + TopologyAndDuplicates conflict correctly rejected")
 
 	klog.Infof("Profile conflict validation completed successfully")
@@ -448,7 +448,7 @@ func testRelatedImages(t testing.TB, ctx context.Context, kubeClient *k8sclient.
 	g.By("Getting CSV name for descheduler operator")
 	csvName, err := getCSVName(ctx, dynamicClient, operatorclient.OperatorNamespace, "")
 	o.Expect(err).NotTo(o.HaveOccurred())
-	o.Expect(csvName).NotTo(o.BeEmpty())
+	o.Expect(csvName).NotTo(o.BeEmpty(), "expected to find a CSV in the operator namespace")
 	klog.Infof("Found CSV: %s", csvName)
 
 	g.By("Verifying CSV has relatedImages defined")
@@ -490,7 +490,7 @@ func testOLMMustGatherData(t testing.TB, ctx context.Context, kubeClient *k8scli
 		Resource: "subscriptions",
 	}).Namespace(operatorclient.OperatorNamespace).List(ctx, metav1.ListOptions{})
 	o.Expect(err).NotTo(o.HaveOccurred())
-	o.Expect(len(subList.Items)).To(o.BeNumerically(">", 0))
+	o.Expect(len(subList.Items)).To(o.BeNumerically(">", 0), "expected at least one Subscription in the operator namespace")
 	klog.Infof("Found %d Subscription(s)", len(subList.Items))
 
 	g.By("Verifying OperatorGroup exists")
@@ -500,7 +500,7 @@ func testOLMMustGatherData(t testing.TB, ctx context.Context, kubeClient *k8scli
 		Resource: "operatorgroups",
 	}).Namespace(operatorclient.OperatorNamespace).List(ctx, metav1.ListOptions{})
 	o.Expect(err).NotTo(o.HaveOccurred())
-	o.Expect(len(ogList.Items)).To(o.BeNumerically(">", 0))
+	o.Expect(len(ogList.Items)).To(o.BeNumerically(">", 0), "expected at least one OperatorGroup in the operator namespace")
 	klog.Infof("Found %d OperatorGroup(s)", len(ogList.Items))
 
 	g.By("Running must-gather and verifying OLM data collection")
@@ -510,7 +510,9 @@ func testOLMMustGatherData(t testing.TB, ctx context.Context, kubeClient *k8scli
 	}()
 
 	cmd := fmt.Sprintf("oc adm must-gather --dest-dir=%s 2>&1 && rm -rf %s", mustGatherDir, mustGatherDir)
-	output, err := exec.Command("bash", "-c", cmd).CombinedOutput()
+	mustGatherCtx, mustGatherCancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer mustGatherCancel()
+	output, err := exec.CommandContext(mustGatherCtx, "bash", "-c", cmd).CombinedOutput()
 
 	if err != nil {
 		klog.Warningf("must-gather command failed (may not be available in this environment): %v", err)
@@ -1002,7 +1004,7 @@ func testDeschedulerOperandNetworkPolicy(t testing.TB, ctx context.Context, kube
 				defer cleanupTestNamespace(t, ctx, kubeClient, namespaceName)
 			}
 
-			pod := createAgnhostConnectPod(ctx, t, kubeClient, namespaceName, tc.podName, deschedulerService, connectionTimeout)
+			pod := createConnectPod(ctx, t, kubeClient, namespaceName, tc.podName, deschedulerService, connectionTimeout)
 			defer deletePodAndWait(ctx, t, kubeClient, namespaceName, pod.Name)
 
 			err := waitForPodCompletion(ctx, t, kubeClient, namespaceName, pod.Name, tc.expectSuccess)
@@ -1041,8 +1043,32 @@ func testSoftTainterNetworkPolicySpec(t testing.TB, ctx context.Context, kubeCli
 	klog.Infof("Soft tainter NetworkPolicy spec validated successfully")
 }
 
-// createAgnhostConnectPod creates an agnhost pod that runs the connect command
-func createAgnhostConnectPod(ctx context.Context, t testing.TB, kubeClient *k8sclient.Clientset, namespace, name, target, timeout string) *corev1.Pod {
+// operatorContainerImage returns the image the descheduler operator deployment
+// runs. It is already present on the cluster, so helper pods using it do not
+// pull images from outside the cluster (see the image policy described in
+// test/extended/util/image/README.md of the openshift/origin repo).
+func operatorContainerImage(ctx context.Context, kubeClient *k8sclient.Clientset) (string, error) {
+	deployment, err := kubeClient.AppsV1().Deployments(operatorclient.OperatorNamespace).Get(ctx, operatorclient.OperandName+"-operator", metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("failed to get the operator deployment: %w", err)
+	}
+	if len(deployment.Spec.Template.Spec.Containers) == 0 {
+		return "", fmt.Errorf("operator deployment %s has no containers", deployment.Name)
+	}
+	return deployment.Spec.Template.Spec.Containers[0].Image, nil
+}
+
+// createConnectPod creates a pod that performs a TCP connection attempt against
+// the host:port target using bash /dev/tcp. The pod exits with code 0 when the
+// connection is established and non-zero otherwise (1 on connection refused,
+// 124 when the attempt is still pending once the timeout deadline is hit, e.g.
+// when a NetworkPolicy drops the connection).
+func createConnectPod(ctx context.Context, t testing.TB, kubeClient *k8sclient.Clientset, namespace, name, target, timeout string) *corev1.Pod {
+	image, err := operatorContainerImage(ctx, kubeClient)
+	o.Expect(err).NotTo(o.HaveOccurred(), "Should read the operator deployment image")
+	connectCommand := fmt.Sprintf("timeout %s bash -c 'exec 3<>/dev/tcp/%s'", timeout, strings.Replace(target, ":", "/", 1))
+	klog.Infof("Creating connect pod with command: %s", connectCommand)
+
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
@@ -1058,15 +1084,11 @@ func createAgnhostConnectPod(ctx context.Context, t testing.TB, kubeClient *k8sc
 			},
 			Containers: []corev1.Container{
 				{
-					Name:            "agnhost",
-					Image:           agnhostImage,
+					Name:            "connect",
+					Image:           image,
 					ImagePullPolicy: corev1.PullIfNotPresent,
-					Args: []string{
-						"connect",
-						target,
-						fmt.Sprintf("--timeout=%s", timeout),
-						"--protocol=tcp",
-					},
+					Command:         []string{"/bin/bash"},
+					Args:            []string{"-c", connectCommand},
 					SecurityContext: &corev1.SecurityContext{
 						AllowPrivilegeEscalation: utilpointer.BoolPtr(false),
 						Capabilities: &corev1.Capabilities{
@@ -1080,8 +1102,8 @@ func createAgnhostConnectPod(ctx context.Context, t testing.TB, kubeClient *k8sc
 	}
 
 	createdPod, err := kubeClient.CoreV1().Pods(namespace).Create(ctx, pod, metav1.CreateOptions{})
-	o.Expect(err).NotTo(o.HaveOccurred(), "Should create agnhost connect pod in namespace %s", namespace)
-	klog.Infof("Created agnhost connect pod %s/%s with command: connect %s --timeout=%s --protocol=tcp", namespace, name, target, timeout)
+	o.Expect(err).NotTo(o.HaveOccurred(), "Should create connect pod in namespace %s", namespace)
+	klog.Infof("Created connect pod %s/%s with target %s (timeout=%s)", namespace, name, target, timeout)
 
 	return createdPod
 }
@@ -1113,10 +1135,13 @@ func waitForPodCompletion(ctx context.Context, t testing.TB, kubeClient *k8sclie
 		logs, err := kubeClient.CoreV1().Pods(namespace).GetLogs(podName, &corev1.PodLogOptions{}).Do(ctx).Raw()
 		if err == nil && len(logs) > 0 {
 			logStr := string(logs)
-			// Check for agnhost error prefixes that indicate non-policy failures
-			// See https://github.com/kubernetes/kubernetes/blob/master/test/images/agnhost/README.md#connect
-			if strings.HasPrefix(logStr, "DNS") || strings.HasPrefix(logStr, "REFUSED") ||
-				strings.HasPrefix(logStr, "UNKNOWN") || strings.HasPrefix(logStr, "OTHER") {
+			// The NetworkPolicy denies connections by dropping them, so a denied
+			// connect attempt times out without a policy error. A refused
+			// connection or a name resolution failure indicates a non-policy
+			// problem (the metrics endpoint is expected to be listening).
+			if strings.Contains(logStr, "Connection refused") ||
+				strings.Contains(logStr, "Name or service not known") ||
+				strings.Contains(logStr, "could not resolve") {
 				return fmt.Errorf("pod failed with non-policy error (expectSuccess=%v): %s", expectSuccess, logStr)
 			}
 		}

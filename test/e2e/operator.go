@@ -247,7 +247,7 @@ func setupOperator(
 	}
 
 	// wait for descheduler operator pod to be running
-	deschOpPod, err := waitForPodRunningByNamePrefix(ctx, kubeClient, operatorclient.OperatorNamespace, operatorclient.OperandName+"-operator", "")
+	deschOpPod, err := waitForPodRunningByNamePrefix(ctx, kubeClient, operatorclient.OperatorNamespace, operatorclient.OperandName+"-operator", "", 2*time.Minute)
 	if err != nil {
 		klog.Errorf("Unable to wait for the Descheduler operator pod to run")
 		return fmt.Errorf("Unable to wait for the Descheduler operator pod to run")
@@ -255,7 +255,7 @@ func setupOperator(
 	klog.Infof("Descheduler operator pod running in %v", deschOpPod.Name)
 
 	// wait for descheduler pod to be running
-	deschPod, err := waitForPodRunningByNamePrefix(ctx, kubeClient, operatorclient.OperatorNamespace, operatorclient.OperandName, operatorclient.OperandName+"-operator")
+	deschPod, err := waitForPodRunningByNamePrefix(ctx, kubeClient, operatorclient.OperatorNamespace, operatorclient.OperandName, operatorclient.OperandName+"-operator", 2*time.Minute)
 	if err != nil {
 		klog.Errorf("Unable to wait for the Descheduler pod to run")
 		return fmt.Errorf("Unable to wait for the Descheduler pod to run")
@@ -287,7 +287,7 @@ func testSoftTainterController(t testing.TB, ctx context.Context, kubeClient *k8
 	defer cleanup()
 
 	// wait for descheduler pod to be running
-	deschPod, err := waitForPodRunningByNamePrefix(ctx, kubeClient, operatorclient.OperatorNamespace, operatorclient.OperandName, operatorclient.OperandName+"-operator")
+	deschPod, err := waitForPodRunningByNamePrefix(ctx, kubeClient, operatorclient.OperatorNamespace, operatorclient.OperandName, operatorclient.OperandName+"-operator", 2*time.Minute)
 	if err != nil {
 		t.Fatalf("Unable to wait for the Descheduler pod to run")
 	}
@@ -426,12 +426,7 @@ func testSoftTainterControllerWithVAP(t testing.TB, ctx context.Context, kubeCli
 func testPodDescheduling(t testing.TB, ctx context.Context, kubeClient *k8sclient.Clientset) {
 	deschClient := GetDeschedulerClient()
 
-	testNamespace := &v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "e2e-testdescheduling"}}
-	if _, err := kubeClient.CoreV1().Namespaces().Create(ctx, testNamespace, metav1.CreateOptions{}); err != nil {
-		t.Fatalf("Unable to create ns %v", testNamespace.Name)
-	}
-	defer cleanupTestNamespace(t, ctx, kubeClient, testNamespace.Name)
-
+	// Skip on SNO clusters before creating any test resources, mirroring testPDBCompliance
 	allNodes, err := kubeClient.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
 		t.Fatalf("Unable to get nodes: %v", err)
@@ -446,8 +441,14 @@ func testPodDescheduling(t testing.TB, ctx context.Context, kubeClient *k8sclien
 	}
 
 	if len(workerNodes) < 2 {
-		t.Fatalf("Need at least 2 worker nodes, got %d", len(workerNodes))
+		t.Skipf("Skipping test on SNO cluster - requires at least 2 worker nodes (got %d)", len(workerNodes))
 	}
+
+	testNamespace := &v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "e2e-testdescheduling"}}
+	if _, err := kubeClient.CoreV1().Namespaces().Create(ctx, testNamespace, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("Unable to create ns %v", testNamespace.Name)
+	}
+	defer cleanupTestNamespace(t, ctx, kubeClient, testNamespace.Name)
 
 	originalStates := make(map[string]bool)
 	for _, node := range workerNodes {
@@ -562,7 +563,11 @@ func testPodDescheduling(t testing.TB, ctx context.Context, kubeClient *k8sclien
 	if _, err := kubeClient.PolicyV1().PodDisruptionBudgets(testNamespace.Name).Create(ctx, pdbObj, metav1.CreateOptions{}); err != nil {
 		t.Fatalf("Unable to create PDB: %v", err)
 	}
-	defer kubeClient.PolicyV1().PodDisruptionBudgets(testNamespace.Name).Delete(ctx, pdbObj.Name, metav1.DeleteOptions{})
+	defer func() {
+		if err := kubeClient.PolicyV1().PodDisruptionBudgets(testNamespace.Name).Delete(ctx, pdbObj.Name, metav1.DeleteOptions{}); err != nil {
+			t.Errorf("Failed to delete PDB %s/%s: %v", testNamespace.Name, pdbObj.Name, err)
+		}
+	}()
 
 	kdCR, err := deschClient.KubedeschedulersV1().KubeDeschedulers(operatorclient.OperatorNamespace).Get(ctx, operatorclient.OperatorConfigName, metav1.GetOptions{})
 	if err != nil {
@@ -595,9 +600,15 @@ func testPodDescheduling(t testing.TB, ctx context.Context, kubeClient *k8sclien
 	}
 
 	defer func() {
-		kdCR, _ := deschClient.KubedeschedulersV1().KubeDeschedulers(operatorclient.OperatorNamespace).Get(ctx, operatorclient.OperatorConfigName, metav1.GetOptions{})
+		kdCR, err := deschClient.KubedeschedulersV1().KubeDeschedulers(operatorclient.OperatorNamespace).Get(ctx, operatorclient.OperatorConfigName, metav1.GetOptions{})
+		if err != nil {
+			t.Errorf("Failed to get KubeDescheduler CR during cleanup: %v", err)
+			return
+		}
 		kdCR.Spec.Mode = "Predictive"
-		_, _ = deschClient.KubedeschedulersV1().KubeDeschedulers(operatorclient.OperatorNamespace).Update(ctx, kdCR, metav1.UpdateOptions{})
+		if _, err := deschClient.KubedeschedulersV1().KubeDeschedulers(operatorclient.OperatorNamespace).Update(ctx, kdCR, metav1.UpdateOptions{}); err != nil {
+			t.Errorf("Failed to restore descheduler mode to Predictive: %v", err)
+		}
 	}()
 
 	if len(workerNodes) > 1 {
@@ -646,7 +657,11 @@ func testPodDescheduling(t testing.TB, ctx context.Context, kubeClient *k8sclien
 		if err != nil {
 			return false
 		}
-		defer logs.Close()
+		defer func() {
+			if err := logs.Close(); err != nil {
+				klog.Warningf("Failed to close descheduler log stream: %v", err)
+			}
+		}()
 
 		logBytes, err := io.ReadAll(logs)
 		if err != nil {
@@ -753,7 +768,7 @@ func cleanupTestNamespace(t testing.TB, ctx context.Context, kubeClient *k8sclie
 	}, time.Minute, 1*time.Second).Should(o.BeTrue(), "namespace not deleted after timeout")
 }
 
-func waitForPodRunningByNamePrefix(ctx context.Context, kubeClient *k8sclient.Clientset, namespace, nameprefix, excludedprefix string) (*v1.Pod, error) {
+func waitForPodRunningByNamePrefix(ctx context.Context, kubeClient *k8sclient.Clientset, namespace, nameprefix, excludedprefix string, timeout time.Duration) (*v1.Pod, error) {
 	var expectedPod *corev1.Pod
 	// Wait until the expected pod is running
 	o.Eventually(func() bool {
@@ -774,8 +789,29 @@ func waitForPodRunningByNamePrefix(ctx context.Context, kubeClient *k8sclient.Cl
 			}
 		}
 		return false
-	}).WithTimeout(2 * time.Minute).WithPolling(5 * time.Second).Should(o.BeTrue())
+	}).WithTimeout(timeout).WithPolling(5 * time.Second).Should(o.BeTrue())
 	return expectedPod, nil
+}
+
+// waitForDeploymentRollout waits until the deployment's current generation is
+// fully rolled out, so changes applied to the pod template (e.g. env vars) are
+// in effect on the running pods.
+func waitForDeploymentRollout(ctx context.Context, kubeClient *k8sclient.Clientset, namespace, name string) error {
+	return wait.PollUntilContextTimeout(ctx, 5*time.Second, 3*time.Minute, true, func(ctx context.Context) (bool, error) {
+		deployment, err := kubeClient.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			klog.Warningf("Failed to get deployment %s/%s: %v", namespace, name, err)
+			return false, nil
+		}
+		if deployment.Status.ObservedGeneration < deployment.Generation {
+			return false, nil
+		}
+		replicas := int32(1)
+		if deployment.Spec.Replicas != nil {
+			replicas = *deployment.Spec.Replicas
+		}
+		return deployment.Status.UpdatedReplicas == replicas && deployment.Status.AvailableReplicas == replicas, nil
+	})
 }
 
 func waitForPodsRunning(ctx context.Context, t testing.TB, clientSet *k8sclient.Clientset, labelMap map[string]string, desireRunningPodNum int, namespace string) {
@@ -1172,19 +1208,42 @@ func setupSoftTainterController(ctx context.Context, t testing.TB, kubeClient *k
 	prevDisablePSIcheck, foundDisablePSIcheck := os.LookupEnv(EXPERIMENTAL_DISABLE_PSI_CHECK)
 	if err := mockPSIEnv(ctx, kubeClient); err != nil {
 		runCleanups()
-		t.Fatalf("Failed mocking PSI path enviromental variable to the operator depoyment: %v", err)
+		t.Fatalf("Failed mocking PSI path environmental variable to the operator deployment: %v", err)
 	}
 	cleanups = append(cleanups, func() {
 		if err := unmockPSIEnv(ctx, kubeClient, prevDisablePSIcheck, foundDisablePSIcheck); err != nil {
-			t.Fatalf("Failed PSI path enviromental variable: %v", err)
+			t.Fatalf("Failed PSI path environmental variable: %v", err)
 		}
 	})
 
-	// wait for descheduler operator pod to be running
-	deschOpPod, err := waitForPodRunningByNamePrefix(ctx, kubeClient, operatorclient.OperatorNamespace, operatorclient.OperandName, operatorclient.OperandName+"-operator")
+	// Wait for the operator deployment rollout so the mocked PSI env var takes
+	// effect. Applying the KubeVirt profile CR before the rollout completes lets
+	// the old operator pod reject the profile (PSI check) and scale the operand
+	// down, delaying the soft tainter deployment until the new pod resyncs.
+	if err := waitForDeploymentRollout(ctx, kubeClient, operatorclient.OperatorNamespace, operatorclient.OperandName+"-operator"); err != nil {
+		runCleanups()
+		t.Fatalf("Failed waiting for the operator deployment rollout after PSI mock: %v", err)
+	}
+
+	// The KubeVirt profile relies on Prometheus metrics and the operator refuses
+	// to reconcile it when the operator namespace lacks the cluster-monitoring
+	// label. Fail early instead of timing out waiting for the soft tainter.
+	ns, err := kubeClient.CoreV1().Namespaces().Get(ctx, operatorclient.OperatorNamespace, metav1.GetOptions{})
 	if err != nil {
 		runCleanups()
-		t.Fatalf("Unable to wait for the Descheduler operator pod to run")
+		t.Fatalf("Unable to get namespace %s: %v", operatorclient.OperatorNamespace, err)
+	}
+	if ns.Labels[operatorclient.OpenshiftClusterMonitoringLabelKey] != operatorclient.OpenshiftClusterMonitoringLabelValue {
+		runCleanups()
+		t.Fatalf("namespace %s lacks the %s=%s label required by the KubeVirt profile",
+			operatorclient.OperatorNamespace, operatorclient.OpenshiftClusterMonitoringLabelKey, operatorclient.OpenshiftClusterMonitoringLabelValue)
+	}
+
+	// wait for descheduler operand pod to be running
+	deschOpPod, err := waitForPodRunningByNamePrefix(ctx, kubeClient, operatorclient.OperatorNamespace, operatorclient.OperandName, operatorclient.OperandName+"-operator", 2*time.Minute)
+	if err != nil {
+		runCleanups()
+		t.Fatalf("Unable to wait for the Descheduler operand pod to run")
 	}
 	klog.Infof("Descheduler pod running in %v", deschOpPod.Name)
 
@@ -1201,7 +1260,7 @@ func setupSoftTainterController(ctx context.Context, t testing.TB, kubeClient *k
 	})
 
 	// wait for softtainter pod to be running
-	stPod, err := waitForPodRunningByNamePrefix(ctx, kubeClient, operatorclient.OperatorNamespace, operatorclient.SoftTainterOperandName, "")
+	stPod, err := waitForPodRunningByNamePrefix(ctx, kubeClient, operatorclient.OperatorNamespace, operatorclient.SoftTainterOperandName, "", 5*time.Minute)
 	if err != nil {
 		runCleanups()
 		t.Fatalf("Unable to wait for the softtainter pod to run")

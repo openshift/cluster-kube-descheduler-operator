@@ -372,9 +372,10 @@ func kubeDeschedulerSpecIsDefault(spec descv1.KubeDeschedulerSpec) bool {
 	return apiequality.Semantic.DeepEqual(spec, desired)
 }
 
-// ensureDefaultKubeDescheduler leaves a default CR in place. A non-default CR is
-// deleted, the operand ConfigMap is waited out, and the default CR is created.
-// A missing CR is created as the default without a delete.
+// ensureDefaultKubeDescheduler leaves a default CR in place and waits for the
+// operand Deployment to be ready. A non-default CR is deleted, the operand
+// ConfigMap is waited out, and the default CR is created. A missing CR is
+// created as the default without a delete.
 func ensureDefaultKubeDescheduler(ctx context.Context, kubeClient *k8sclient.Clientset, deschClient *deschclient.Clientset) error {
 	current, err := deschClient.KubedeschedulersV1().KubeDeschedulers(operatorclient.OperatorNamespace).Get(ctx, operatorclient.OperatorConfigName, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
@@ -386,6 +387,9 @@ func ensureDefaultKubeDescheduler(ctx context.Context, kubeClient *k8sclient.Cli
 	}
 	if kubeDeschedulerSpecIsDefault(current.Spec) {
 		klog.Infof("KubeDescheduler CR already has the default spec, leaving it in place")
+		if err := waitForDeploymentReady(ctx, kubeClient, operatorclient.OperatorNamespace, operatorclient.OperandName); err != nil {
+			return fmt.Errorf("timed out waiting for the operand deployment to be ready: %w", err)
+		}
 		return nil
 	}
 
@@ -1106,14 +1110,10 @@ func ensureNamespaceMonitoringLabel(ctx context.Context, kubeClient *k8sclient.C
 		return nil
 	}
 
-	// Add label
-	if ns.Labels == nil {
-		ns.Labels = make(map[string]string)
-	}
-	ns.Labels[labelKey] = labelValue
-
-	_, err = kubeClient.CoreV1().Namespaces().Update(ctx, ns, metav1.UpdateOptions{})
-	if err != nil {
+	// Add label via a field-scoped patch so unrelated namespace changes cannot
+	// cause update conflicts
+	patch := fmt.Sprintf(`{"metadata":{"labels":{"%s":"%s"}}}`, labelKey, labelValue)
+	if _, err := kubeClient.CoreV1().Namespaces().Patch(ctx, namespace, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{}); err != nil {
 		return fmt.Errorf("failed to add monitoring label to namespace %s: %w", namespace, err)
 	}
 
@@ -1137,7 +1137,7 @@ func ensureNamespaceMonitoringLabel(ctx context.Context, kubeClient *k8sclient.C
 func waitForConfigMapDeletion(ctx context.Context, kubeClient *k8sclient.Clientset, namespace, name string) error {
 	return wait.PollUntilContextTimeout(ctx, 5*time.Second, 2*time.Minute, true, func(ctx context.Context) (bool, error) {
 		_, err := kubeClient.CoreV1().ConfigMaps(namespace).Get(ctx, name, metav1.GetOptions{})
-		if err != nil && strings.Contains(err.Error(), "not found") {
+		if err != nil && apierrors.IsNotFound(err) {
 			klog.Infof("ConfigMap cleaned up - preventing stale policy in next test")
 			return true, nil
 		}
@@ -1176,7 +1176,10 @@ func patchCSVWithImages(ctx context.Context, dynamicClient dynamic.Interface, ku
 	var envVarIndex int = -1
 
 	// Find index of descheduler-operand in relatedImages
-	relatedImages, _, _ := unstructured.NestedSlice(csv.Object, "spec", "relatedImages")
+	relatedImages, _, err := unstructured.NestedSlice(csv.Object, "spec", "relatedImages")
+	if err != nil {
+		return fmt.Errorf("failed to extract spec.relatedImages from CSV %s: %w", csvName, err)
+	}
 	for i, img := range relatedImages {
 		imgMap := img.(map[string]interface{})
 		if imgMap["name"] == "descheduler-operand" {
@@ -1189,14 +1192,26 @@ func patchCSVWithImages(ctx context.Context, dynamicClient dynamic.Interface, ku
 	}
 
 	// Find index of RELATED_IMAGE_OPERAND_IMAGE in deployment env
-	deployments, _, _ := unstructured.NestedSlice(csv.Object, "spec", "install", "spec", "deployments")
+	deployments, _, err := unstructured.NestedSlice(csv.Object, "spec", "install", "spec", "deployments")
+	if err != nil {
+		return fmt.Errorf("failed to extract spec.install.spec.deployments from CSV %s: %w", csvName, err)
+	}
 	if len(deployments) > 0 {
 		deployment := deployments[0].(map[string]interface{})
-		spec, _, _ := unstructured.NestedMap(deployment, "spec", "template", "spec")
-		containers, _, _ := unstructured.NestedSlice(spec, "containers")
+		spec, _, err := unstructured.NestedMap(deployment, "spec", "template", "spec")
+		if err != nil {
+			return fmt.Errorf("failed to extract pod spec from CSV %s deployment: %w", csvName, err)
+		}
+		containers, _, err := unstructured.NestedSlice(spec, "containers")
+		if err != nil {
+			return fmt.Errorf("failed to extract containers from CSV %s deployment: %w", csvName, err)
+		}
 		if len(containers) > 0 {
 			container := containers[0].(map[string]interface{})
-			envVars, _, _ := unstructured.NestedSlice(container, "env")
+			envVars, _, err := unstructured.NestedSlice(container, "env")
+			if err != nil {
+				return fmt.Errorf("failed to extract container env from CSV %s deployment: %w", csvName, err)
+			}
 			for i, env := range envVars {
 				envMap := env.(map[string]interface{})
 				if envMap["name"] == "RELATED_IMAGE_OPERAND_IMAGE" {
@@ -1263,7 +1278,10 @@ func patchCSVWithImages(ctx context.Context, dynamicClient dynamic.Interface, ku
 		csv := &csvList.Items[0]
 
 		// Check relatedImages
-		relatedImages, _, _ := unstructured.NestedSlice(csv.Object, "spec", "relatedImages")
+		relatedImages, _, err := unstructured.NestedSlice(csv.Object, "spec", "relatedImages")
+		if err != nil {
+			return false, fmt.Errorf("failed to extract spec.relatedImages from CSV: %w", err)
+		}
 		relatedImagePatched := false
 		for _, img := range relatedImages {
 			imgMap := img.(map[string]interface{})
@@ -1280,14 +1298,26 @@ func patchCSVWithImages(ctx context.Context, dynamicClient dynamic.Interface, ku
 
 		// Check deployment env variable
 		envPatched := false
-		deployments, _, _ := unstructured.NestedSlice(csv.Object, "spec", "install", "spec", "deployments")
+		deployments, _, err := unstructured.NestedSlice(csv.Object, "spec", "install", "spec", "deployments")
+		if err != nil {
+			return false, fmt.Errorf("failed to extract spec.install.spec.deployments from CSV: %w", err)
+		}
 		if len(deployments) > 0 {
 			deployment := deployments[0].(map[string]interface{})
-			spec, _, _ := unstructured.NestedMap(deployment, "spec", "template", "spec")
-			containers, _, _ := unstructured.NestedSlice(spec, "containers")
+			spec, _, err := unstructured.NestedMap(deployment, "spec", "template", "spec")
+			if err != nil {
+				return false, fmt.Errorf("failed to extract pod spec from CSV deployment: %w", err)
+			}
+			containers, _, err := unstructured.NestedSlice(spec, "containers")
+			if err != nil {
+				return false, fmt.Errorf("failed to extract containers from CSV deployment: %w", err)
+			}
 			if len(containers) > 0 {
 				container := containers[0].(map[string]interface{})
-				envVars, _, _ := unstructured.NestedSlice(container, "env")
+				envVars, _, err := unstructured.NestedSlice(container, "env")
+				if err != nil {
+					return false, fmt.Errorf("failed to extract container env from CSV deployment: %w", err)
+				}
 				for _, env := range envVars {
 					envMap := env.(map[string]interface{})
 					if envMap["name"] == "RELATED_IMAGE_OPERAND_IMAGE" {
@@ -1344,7 +1374,10 @@ func verifyCSVHasImage(ctx context.Context, dynamicClient dynamic.Interface, nam
 	csvAfter := csvList.Items[0]
 
 	// Check relatedImages
-	relatedImagesAfter, _, _ := unstructured.NestedSlice(csvAfter.Object, "spec", "relatedImages")
+	relatedImagesAfter, _, err := unstructured.NestedSlice(csvAfter.Object, "spec", "relatedImages")
+	if err != nil {
+		return fmt.Errorf("failed to extract spec.relatedImages from CSV: %w", err)
+	}
 	foundInRelatedImages := false
 	for _, img := range relatedImagesAfter {
 		imgMap := img.(map[string]interface{})
@@ -1365,14 +1398,26 @@ func verifyCSVHasImage(ctx context.Context, dynamicClient dynamic.Interface, nam
 
 	// Check deployment env variable
 	foundInEnv := false
-	deployments, _, _ := unstructured.NestedSlice(csvAfter.Object, "spec", "install", "spec", "deployments")
+	deployments, _, err := unstructured.NestedSlice(csvAfter.Object, "spec", "install", "spec", "deployments")
+	if err != nil {
+		return fmt.Errorf("failed to extract spec.install.spec.deployments from CSV: %w", err)
+	}
 	if len(deployments) > 0 {
 		deployment := deployments[0].(map[string]interface{})
-		spec, _, _ := unstructured.NestedMap(deployment, "spec", "template", "spec")
-		containers, _, _ := unstructured.NestedSlice(spec, "containers")
+		spec, _, err := unstructured.NestedMap(deployment, "spec", "template", "spec")
+		if err != nil {
+			return fmt.Errorf("failed to extract pod spec from CSV deployment: %w", err)
+		}
+		containers, _, err := unstructured.NestedSlice(spec, "containers")
+		if err != nil {
+			return fmt.Errorf("failed to extract containers from CSV deployment: %w", err)
+		}
 		if len(containers) > 0 {
 			container := containers[0].(map[string]interface{})
-			envVars, _, _ := unstructured.NestedSlice(container, "env")
+			envVars, _, err := unstructured.NestedSlice(container, "env")
+			if err != nil {
+				return fmt.Errorf("failed to extract container env from CSV deployment: %w", err)
+			}
 			for _, env := range envVars {
 				envMap := env.(map[string]interface{})
 				if envMap["name"] == "RELATED_IMAGE_OPERAND_IMAGE" {
