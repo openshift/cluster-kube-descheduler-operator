@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	o "github.com/onsi/gomega"
+	operatorsv1alpha1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
 
 	"github.com/openshift/cluster-kube-descheduler-operator/pkg/softtainter"
 	appsv1 "k8s.io/api/apps/v1"
@@ -20,8 +22,10 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -1150,6 +1154,13 @@ func updateDeploymentAndRetryOnConflicts(ctx context.Context, kubeClient *k8scli
 }
 
 func mockPSIEnv(ctx context.Context, kubeClient *k8sclient.Clientset) error {
+	// When OLM manages the operator (a CSV exists in the operator namespace),
+	// it reconciles the operator Deployment back to the CSV spec and reverts
+	// direct Deployment patches. Set the env var on the CSV so OLM itself
+	// propagates it to the Deployment.
+	if operatorManagedByOLM(ctx) {
+		return setOperatorEnvVarInCSV(ctx, EXPERIMENTAL_DISABLE_PSI_CHECK, "true")
+	}
 	operatorDeployment, err := kubeClient.AppsV1().Deployments(operatorclient.OperatorNamespace).Get(ctx, operatorclient.OperandName+"-operator", metav1.GetOptions{})
 	if err != nil {
 		return err
@@ -1163,7 +1174,98 @@ func mockPSIEnv(ctx context.Context, kubeClient *k8sclient.Clientset) error {
 	return updateDeploymentAndRetryOnConflicts(ctx, kubeClient, operatorDeployment, metav1.UpdateOptions{})
 }
 
+var csvGVR = schema.GroupVersionResource{
+	Group:    operatorsv1alpha1.GroupName,
+	Version:  operatorsv1alpha1.GroupVersion,
+	Resource: "clusterserviceversions",
+}
+
+// operatorManagedByOLM reports whether a ClusterServiceVersion exists in the
+// operator namespace, meaning OLM owns the operator Deployment and reconciles
+// it back to the CSV spec.
+func operatorManagedByOLM(ctx context.Context) bool {
+	csvs, err := GetDynamicClient().Resource(csvGVR).Namespace(operatorclient.OperatorNamespace).List(ctx, metav1.ListOptions{})
+	return err == nil && len(csvs.Items) > 0
+}
+
+// setOperatorEnvVarInCSV sets (non-empty value) or removes (empty value) an env
+// var on the operator container in the CSV install spec via a JSON patch. OLM
+// propagates the change into the operator Deployment, which keeps the change
+// from being reverted by CSV reconciliation.
+func setOperatorEnvVarInCSV(ctx context.Context, name, value string) error {
+	dynamicClient := GetDynamicClient()
+	csvList, err := dynamicClient.Resource(csvGVR).Namespace(operatorclient.OperatorNamespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return fmt.Errorf("failed to list CSVs: %w", err)
+	}
+	if len(csvList.Items) == 0 {
+		return fmt.Errorf("no CSV found in namespace %s", operatorclient.OperatorNamespace)
+	}
+	csv := csvList.Items[0]
+	csvName := csv.GetName()
+
+	deployments, found, err := unstructured.NestedSlice(csv.Object, "spec", "install", "spec", "deployments")
+	if err != nil {
+		return fmt.Errorf("failed to extract spec.install.spec.deployments from CSV %s: %w", csvName, err)
+	}
+	if !found || len(deployments) == 0 {
+		return fmt.Errorf("no deployments found in CSV %s install spec", csvName)
+	}
+	podSpec, _, err := unstructured.NestedMap(deployments[0].(map[string]interface{}), "spec", "template", "spec")
+	if err != nil {
+		return fmt.Errorf("failed to extract pod spec from CSV %s deployment: %w", csvName, err)
+	}
+	containers, _, err := unstructured.NestedSlice(podSpec, "containers")
+	if err != nil || len(containers) == 0 {
+		return fmt.Errorf("failed to extract containers from CSV %s deployment: %v", csvName, err)
+	}
+	container := containers[0].(map[string]interface{})
+	envVars, _, err := unstructured.NestedSlice(container, "env")
+	if err != nil {
+		return fmt.Errorf("failed to extract container env from CSV %s deployment: %w", csvName, err)
+	}
+
+	envIdx := -1
+	for i, e := range envVars {
+		if m, ok := e.(map[string]interface{}); ok && m["name"] == name {
+			envIdx = i
+			break
+		}
+	}
+
+	envPath := "/spec/install/spec/deployments/0/spec/template/spec/containers/0/env"
+	var op map[string]interface{}
+	switch {
+	case value == "" && envIdx == -1:
+		// nothing to remove
+		return nil
+	case value == "":
+		op = map[string]interface{}{"op": "remove", "path": fmt.Sprintf("%s/%d", envPath, envIdx)}
+	case envIdx >= 0:
+		op = map[string]interface{}{"op": "replace", "path": fmt.Sprintf("%s/%d", envPath, envIdx),
+			"value": map[string]string{"name": name, "value": value}}
+	default:
+		op = map[string]interface{}{"op": "add", "path": envPath + "/-",
+			"value": map[string]string{"name": name, "value": value}}
+	}
+
+	patchBytes, err := json.Marshal([]map[string]interface{}{op})
+	if err != nil {
+		return fmt.Errorf("failed to marshal CSV env patch: %w", err)
+	}
+	if _, err := dynamicClient.Resource(csvGVR).Namespace(operatorclient.OperatorNamespace).Patch(ctx, csvName, types.JSONPatchType, patchBytes, metav1.PatchOptions{}); err != nil {
+		return fmt.Errorf("failed to patch CSV %s env: %w", csvName, err)
+	}
+	klog.Infof("Patched CSV %s env var %s (value=%q)", csvName, name, value)
+	return nil
+}
+
 func unmockPSIEnv(ctx context.Context, kubeClient *k8sclient.Clientset, prevDisablePSIcheck string, foundDisablePSIcheck bool) error {
+	// When OLM manages the operator the mock lives on the CSV, remove it there
+	// so OLM propagates the removal into the operator Deployment.
+	if operatorManagedByOLM(ctx) {
+		return setOperatorEnvVarInCSV(ctx, EXPERIMENTAL_DISABLE_PSI_CHECK, "")
+	}
 	operatorDeployment, err := kubeClient.AppsV1().Deployments(operatorclient.OperatorNamespace).Get(ctx, operatorclient.OperandName+"-operator", metav1.GetOptions{})
 	if err != nil {
 		return err
