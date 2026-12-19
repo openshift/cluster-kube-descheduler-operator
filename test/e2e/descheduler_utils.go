@@ -14,10 +14,12 @@ import (
 	operatorsv1 "github.com/operator-framework/api/pkg/operators/v1"
 	operatorsv1alpha1 "github.com/operator-framework/api/pkg/operators/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
@@ -318,7 +320,6 @@ func createAndValidateKubeDeschedulerCR(ctx context.Context, kubeClient *k8sclie
 	if err != nil {
 		return err
 	}
-
 	return nil
 }
 
@@ -348,9 +349,58 @@ func createKubeDeschedulerAndWait(ctx context.Context, kubeClient *k8sclient.Cli
 	if err != nil {
 		return fmt.Errorf("timeout waiting for descheduler deployment to be ready: %w", err)
 	}
-
-	klog.Infof("KubeDescheduler CR created and operand deployment ready")
 	return nil
+}
+
+// kubeDeschedulerSpecIsDefault reports whether spec matches the default test CR.
+// Observed config is written by the operator and is ignored. Empty log levels match
+// the API default of Normal.
+func kubeDeschedulerSpecIsDefault(spec descv1.KubeDeschedulerSpec) bool {
+	desired := newDefaultKubeDescheduler().Spec
+	normalize := func(s *descv1.KubeDeschedulerSpec) {
+		s.ObservedConfig = runtime.RawExtension{}
+		s.UnsupportedConfigOverrides = runtime.RawExtension{}
+		if s.LogLevel == "" {
+			s.LogLevel = operatorv1.Normal
+		}
+		if s.OperatorLogLevel == "" {
+			s.OperatorLogLevel = operatorv1.Normal
+		}
+	}
+	normalize(&spec)
+	normalize(&desired)
+	return apiequality.Semantic.DeepEqual(spec, desired)
+}
+
+// ensureDefaultKubeDescheduler leaves a default CR in place and waits for the
+// operand Deployment to be ready. A non-default CR is deleted, the operand
+// ConfigMap is waited out, and the default CR is created. A missing CR is
+// created as the default without a delete.
+func ensureDefaultKubeDescheduler(ctx context.Context, kubeClient *k8sclient.Clientset, deschClient *deschclient.Clientset) error {
+	current, err := deschClient.KubedeschedulersV1().KubeDeschedulers(operatorclient.OperatorNamespace).Get(ctx, operatorclient.OperatorConfigName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		klog.Infof("KubeDescheduler CR not found, creating default")
+		return createKubeDeschedulerAndWait(ctx, kubeClient, deschClient, newDefaultKubeDescheduler())
+	}
+	if err != nil {
+		return fmt.Errorf("failed to get KubeDescheduler CR: %w", err)
+	}
+	if kubeDeschedulerSpecIsDefault(current.Spec) {
+		klog.Infof("KubeDescheduler CR already has the default spec, leaving it in place")
+		if err := waitForDeploymentReady(ctx, kubeClient, operatorclient.OperatorNamespace, operatorclient.OperandName); err != nil {
+			return fmt.Errorf("timed out waiting for the operand deployment to be ready: %w", err)
+		}
+		return nil
+	}
+
+	klog.Infof("KubeDescheduler CR spec is not default, deleting it before creating the default")
+	if err := deleteKubeDeschedulerAndWait(ctx, kubeClient, deschClient); err != nil {
+		return err
+	}
+	if err := waitForConfigMapDeletion(ctx, kubeClient, operatorclient.OperatorNamespace, operatorclient.OperatorConfigName); err != nil {
+		return fmt.Errorf("timed out waiting for ConfigMap deletion before creating default CR: %w", err)
+	}
+	return createKubeDeschedulerAndWait(ctx, kubeClient, deschClient, newDefaultKubeDescheduler())
 }
 
 // deleteKubeDeschedulerAndWait deletes a KubeDescheduler CR and waits for the operand deployment to be gone
@@ -855,29 +905,62 @@ func validateDeschedulingPolicy(ctx context.Context, kubeClient *k8sclient.Clien
 		return fmt.Errorf("failed to normalize expected policy: %w", err)
 	}
 
+	// This prevents policy mismatch when tests run in sequence where previous test's ConfigMap
+	// cleanup may still be in progress. We actively wait for the new ConfigMap to be created.
+	klog.Infof("Waiting for operator to create/update ConfigMap (grace period)...")
+	graceCtx, graceCancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer graceCancel()
+	err = wait.PollUntilContextTimeout(graceCtx, 1*time.Second, 2*time.Minute, true, func(pollCtx context.Context) (bool, error) {
+		_, err := kubeClient.CoreV1().ConfigMaps(operatorclient.OperatorNamespace).Get(pollCtx, operatorclient.OperatorConfigName, metav1.GetOptions{})
+		if err == nil {
+			klog.Infof("ConfigMap exists - operator reconciliation in progress")
+			return true, nil
+		}
+		return false, nil
+	})
+	if err != nil {
+		klog.Warningf("Timeout waiting for ConfigMap creation (will retry in policy validation): %v", err)
+	}
+
 	// Poll until actual policy matches expected
-	err = wait.PollUntilContextTimeout(ctx, 5*time.Second, 2*time.Minute, true, func(ctx context.Context) (bool, error) {
+	policyCtx, policyCancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer policyCancel()
+
+	startPolicyCheck := time.Now()
+	attemptCount := 0
+	err = wait.PollUntilContextTimeout(policyCtx, 5*time.Second, 3*time.Minute, true, func(ctx context.Context) (bool, error) {
+		elapsed := time.Since(startPolicyCheck)
+		attemptCount++
+
+		// Log every 30 seconds to show progress
+		if attemptCount%6 == 1 {
+			klog.Infof("Policy validation attempt %d (elapsed: %v)", attemptCount, elapsed)
+		}
+
 		// Get actual policy from ConfigMap
 		actualPolicy, err := getDeschedulerPolicyFromConfigMap(ctx, kubeClient, operatorclient.OperatorNamespace, operatorclient.OperatorConfigName)
 		if err != nil {
-			klog.V(2).Infof("Failed to get DeschedulerPolicy from ConfigMap: %v", err)
+			klog.V(2).Infof("Failed to get DeschedulerPolicy from ConfigMap (attempt %d, elapsed: %v): %v", attemptCount, elapsed, err)
 			return false, nil
 		}
 
-		// Normalize actual policy
+		// Normalize actual policy to ensure consistent comparison with RawExtension formatting
 		normalizedActual, err := normalizeDeschedulerPolicy(actualPolicy)
 		if err != nil {
-			klog.V(2).Infof("Failed to normalize actual policy: %v", err)
+			klog.V(2).Infof("Failed to normalize actual policy (attempt %d, elapsed: %v): %v", attemptCount, elapsed, err)
 			return false, nil
 		}
 
-		// Compare normalized policies using cmp.Diff
+		// Compare full normalized policies (including profile names, plugins, and arguments)
 		if diff := cmp.Diff(normalizedExpected, normalizedActual); diff != "" {
-			klog.V(2).Infof("Policy mismatch (-expected +actual):\n%s", diff)
+			if attemptCount%6 == 1 { // Log every 30 seconds
+				klog.V(4).Infof("Policy mismatch (attempt %d, elapsed: %v), retrying...", attemptCount, elapsed)
+			}
+			klog.V(4).Infof("Policy mismatch (-expected +actual):\n%s", diff)
 			return false, nil
 		}
 
-		klog.V(4).Info("Operator-generated policy matches expected policy")
+		klog.V(4).Infof("Policy validation SUCCEEDED after %d attempts, %v total elapsed", attemptCount, elapsed)
 		return true, nil
 	})
 
@@ -903,6 +986,81 @@ func normalizeDeschedulerPolicy(policy *v1alpha2.DeschedulerPolicy) (*v1alpha2.D
 	err = yaml.Unmarshal(yamlBytes, normalized)
 	if err != nil {
 		return nil, fmt.Errorf("failed to unmarshal normalized policy: %w", err)
+	}
+
+	// System-protected namespaces that are created/deleted during test execution
+	// These should be stripped from comparison as they may differ between test runs
+	// Use the same protected namespace rule as the operator:
+	isSystemProtectedNamespace := func(ns string) bool {
+		return ns == "kube-system" ||
+			ns == "hypershift" ||
+			ns == "openshift" ||
+			strings.HasPrefix(ns, "openshift-")
+	}
+
+	// Normalize RawExtension fields to ensure consistent JSON encoding
+	// RawExtension bytes might have different formatting (whitespace, ordering) even if semantically identical
+	for profileIdx := range normalized.Profiles {
+		profile := &normalized.Profiles[profileIdx]
+		for pluginConfigIdx := range profile.PluginConfigs {
+			pluginConfig := &profile.PluginConfigs[pluginConfigIdx]
+			// Normalize the Args RawExtension by parsing and re-marshaling as JSON
+			if len(pluginConfig.Args.Raw) > 0 {
+				var args map[string]interface{}
+				if err := json.Unmarshal(pluginConfig.Args.Raw, &args); err == nil {
+					// Strip only system-protected namespaces from comparison:
+					// The operator caches its protectedNamespaces list at startup,
+					// so the excluded namespace set in its policy may differ from
+					// what the test observes at validation time. User-defined
+					// namespaces should still be compared.
+					if namespacesRaw, exists := args["namespaces"]; exists {
+						namespaces, ok := namespacesRaw.(map[string]interface{})
+						if !ok {
+							return nil, fmt.Errorf(
+								"expected namespaces object, got %T", namespacesRaw,
+							)
+						}
+
+						if excludeRaw, exists := namespaces["exclude"]; exists {
+							excludes, ok := excludeRaw.([]interface{})
+							if !ok {
+								return nil, fmt.Errorf(
+									"expected namespaces.exclude list, got %T", excludeRaw,
+								)
+							}
+
+							filtered := make([]interface{}, 0, len(excludes))
+							for _, value := range excludes {
+								ns, ok := value.(string)
+								if !ok {
+									return nil, fmt.Errorf(
+										"expected namespace string, got %T", value,
+									)
+								}
+								if !isSystemProtectedNamespace(ns) {
+									filtered = append(filtered, ns)
+								}
+							}
+
+							if len(filtered) == 0 {
+								delete(namespaces, "exclude")
+							} else {
+								namespaces["exclude"] = filtered
+							}
+						}
+
+						// Preserve include and any other namespace fields.
+						if len(namespaces) == 0 {
+							delete(args, "namespaces")
+						}
+					}
+					normalizedBytes, err := json.Marshal(args)
+					if err == nil {
+						pluginConfig.Args.Raw = normalizedBytes
+					}
+				}
+			}
+		}
 	}
 
 	return normalized, nil
@@ -936,12 +1094,351 @@ func getDeschedulerPolicyFromConfigMap(ctx context.Context, kubeClient *k8sclien
 	return policy, nil
 }
 
-// ensureNamespaceMonitoringLabel ensures the namespace carries the cluster-monitoring label
+// ensureNamespaceMonitoringLabel ensures namespace has cluster-monitoring label for Prometheus scraping
 func ensureNamespaceMonitoringLabel(ctx context.Context, kubeClient *k8sclient.Clientset, namespace string) error {
-	const patch = `{"metadata":{"labels":{"openshift.io/cluster-monitoring":"true"}}}`
-	if _, err := kubeClient.CoreV1().Namespaces().Patch(ctx, namespace, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{}); err != nil {
-		return fmt.Errorf("failed to apply cluster-monitoring label to namespace %s: %w", namespace, err)
+	const labelKey = "openshift.io/cluster-monitoring"
+	const labelValue = "true"
+
+	ns, err := kubeClient.CoreV1().Namespaces().Get(ctx, namespace, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("failed to get namespace %s: %w", namespace, err)
 	}
-	klog.Infof("Ensured cluster-monitoring label on namespace %s", namespace)
+
+	// Check if label already exists
+	if ns.Labels != nil && ns.Labels[labelKey] == labelValue {
+		klog.Infof("Namespace %s already has monitoring label %s=%s", namespace, labelKey, labelValue)
+		return nil
+	}
+
+	// Add label via a field-scoped patch so unrelated namespace changes cannot
+	// cause update conflicts
+	patch := fmt.Sprintf(`{"metadata":{"labels":{"%s":"%s"}}}`, labelKey, labelValue)
+	if _, err := kubeClient.CoreV1().Namespaces().Patch(ctx, namespace, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{}); err != nil {
+		return fmt.Errorf("failed to add monitoring label to namespace %s: %w", namespace, err)
+	}
+
+	klog.Infof("Added monitoring label to namespace %s", namespace)
+
+	// Verify label was applied
+	nsVerify, err := kubeClient.CoreV1().Namespaces().Get(ctx, namespace, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("failed to verify label on namespace %s: %w", namespace, err)
+	}
+
+	if nsVerify.Labels[labelKey] != labelValue {
+		return fmt.Errorf("label verification failed: expected %s=%s, got %s", labelKey, labelValue, nsVerify.Labels[labelKey])
+	}
+
+	klog.Infof("✓ Verified: namespace %s has monitoring label %s=%s", namespace, labelKey, labelValue)
+	return nil
+}
+
+// waitForConfigMapDeletion waits for operator ConfigMap to be deleted
+func waitForConfigMapDeletion(ctx context.Context, kubeClient *k8sclient.Clientset, namespace, name string) error {
+	return wait.PollUntilContextTimeout(ctx, 5*time.Second, 2*time.Minute, true, func(ctx context.Context) (bool, error) {
+		_, err := kubeClient.CoreV1().ConfigMaps(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil && apierrors.IsNotFound(err) {
+			klog.Infof("ConfigMap cleaned up - preventing stale policy in next test")
+			return true, nil
+		}
+		klog.V(4).Infof("ConfigMap still exists, waiting for deletion")
+		return false, nil
+	})
+}
+
+// patchCSVWithImages patches the CSV with the provided operand image
+func patchCSVWithImages(ctx context.Context, dynamicClient dynamic.Interface, kubeClient *k8sclient.Clientset, namespace, operandImage string) error {
+	if operandImage == "" {
+		return fmt.Errorf("operandImage parameter is empty")
+	}
+
+	// Get CSV
+	csvList, err := dynamicClient.Resource(schema.GroupVersionResource{
+		Group:    operatorsv1alpha1.GroupName,
+		Version:  operatorsv1alpha1.GroupVersion,
+		Resource: "clusterserviceversions",
+	}).Namespace(namespace).List(ctx, metav1.ListOptions{})
+
+	if err != nil {
+		return fmt.Errorf("failed to list CSVs: %w", err)
+	}
+
+	if len(csvList.Items) == 0 {
+		return fmt.Errorf("no CSV found in namespace %s", namespace)
+	}
+
+	csv := &csvList.Items[0]
+	csvName := csv.GetName()
+	klog.Infof("Found CSV: %s", csvName)
+
+	// Find indices for both locations that need patching
+	var relatedImageIndex int = -1
+	var envVarIndex int = -1
+
+	// Find index of descheduler-operand in relatedImages
+	relatedImages, _, err := unstructured.NestedSlice(csv.Object, "spec", "relatedImages")
+	if err != nil {
+		return fmt.Errorf("failed to extract spec.relatedImages from CSV %s: %w", csvName, err)
+	}
+	for i, img := range relatedImages {
+		imgMap := img.(map[string]interface{})
+		if imgMap["name"] == "descheduler-operand" {
+			relatedImageIndex = i
+			break
+		}
+	}
+	if relatedImageIndex == -1 {
+		return fmt.Errorf("descheduler-operand not found in CSV relatedImages")
+	}
+
+	// Find index of RELATED_IMAGE_OPERAND_IMAGE in deployment env
+	deployments, _, err := unstructured.NestedSlice(csv.Object, "spec", "install", "spec", "deployments")
+	if err != nil {
+		return fmt.Errorf("failed to extract spec.install.spec.deployments from CSV %s: %w", csvName, err)
+	}
+	if len(deployments) > 0 {
+		deployment := deployments[0].(map[string]interface{})
+		spec, _, err := unstructured.NestedMap(deployment, "spec", "template", "spec")
+		if err != nil {
+			return fmt.Errorf("failed to extract pod spec from CSV %s deployment: %w", csvName, err)
+		}
+		containers, _, err := unstructured.NestedSlice(spec, "containers")
+		if err != nil {
+			return fmt.Errorf("failed to extract containers from CSV %s deployment: %w", csvName, err)
+		}
+		if len(containers) > 0 {
+			container := containers[0].(map[string]interface{})
+			envVars, _, err := unstructured.NestedSlice(container, "env")
+			if err != nil {
+				return fmt.Errorf("failed to extract container env from CSV %s deployment: %w", csvName, err)
+			}
+			for i, env := range envVars {
+				envMap := env.(map[string]interface{})
+				if envMap["name"] == "RELATED_IMAGE_OPERAND_IMAGE" {
+					envVarIndex = i
+					break
+				}
+			}
+		}
+	}
+	if envVarIndex == -1 {
+		return fmt.Errorf("RELATED_IMAGE_OPERAND_IMAGE not found in deployment env")
+	}
+
+	// Build a SINGLE JSON Patch with BOTH operations
+	patch := []map[string]interface{}{
+		{
+			"op":    "replace",
+			"path":  fmt.Sprintf("/spec/relatedImages/%d/image", relatedImageIndex),
+			"value": operandImage,
+		},
+		{
+			"op":    "replace",
+			"path":  fmt.Sprintf("/spec/install/spec/deployments/0/spec/template/spec/containers/0/env/%d/value", envVarIndex),
+			"value": operandImage,
+		},
+	}
+
+	patchBytes, err := json.Marshal(patch)
+	if err != nil {
+		return fmt.Errorf("failed to marshal combined patch: %w", err)
+	}
+
+	// Apply BOTH patches in a single operation
+	_, err = dynamicClient.Resource(schema.GroupVersionResource{
+		Group:    operatorsv1alpha1.GroupName,
+		Version:  operatorsv1alpha1.GroupVersion,
+		Resource: "clusterserviceversions",
+	}).Namespace(namespace).Patch(ctx, csvName, types.JSONPatchType, patchBytes, metav1.PatchOptions{})
+
+	if err != nil {
+		return fmt.Errorf("failed to apply combined patch: %w", err)
+	}
+	klog.Infof("✅ CSV patched with operand image")
+
+	// Wait for the patches to be applied
+	klog.Infof("⏳ Waiting for CSV patches to be applied...")
+	err = wait.PollUntilContextTimeout(ctx, 2*time.Second, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+		csvList, err := dynamicClient.Resource(schema.GroupVersionResource{
+			Group:    operatorsv1alpha1.GroupName,
+			Version:  operatorsv1alpha1.GroupVersion,
+			Resource: "clusterserviceversions",
+		}).Namespace(namespace).List(ctx, metav1.ListOptions{})
+
+		if err != nil {
+			klog.Warningf("Failed to list CSVs during wait: %v", err)
+			return false, nil
+		}
+
+		if len(csvList.Items) == 0 {
+			klog.Warningf("CSV not found during wait")
+			return false, nil
+		}
+
+		csv := &csvList.Items[0]
+
+		// Check relatedImages
+		relatedImages, _, err := unstructured.NestedSlice(csv.Object, "spec", "relatedImages")
+		if err != nil {
+			return false, fmt.Errorf("failed to extract spec.relatedImages from CSV: %w", err)
+		}
+		relatedImagePatched := false
+		for _, img := range relatedImages {
+			imgMap := img.(map[string]interface{})
+			if imgMap["name"] == "descheduler-operand" {
+				actualImage, _ := imgMap["image"].(string)
+				if actualImage == operandImage {
+					relatedImagePatched = true
+					klog.Infof("✅ relatedImages patch applied: %s", actualImage)
+				} else {
+					klog.Infof("⏳ relatedImages not yet patched. Current: %s", actualImage)
+				}
+			}
+		}
+
+		// Check deployment env variable
+		envPatched := false
+		deployments, _, err := unstructured.NestedSlice(csv.Object, "spec", "install", "spec", "deployments")
+		if err != nil {
+			return false, fmt.Errorf("failed to extract spec.install.spec.deployments from CSV: %w", err)
+		}
+		if len(deployments) > 0 {
+			deployment := deployments[0].(map[string]interface{})
+			spec, _, err := unstructured.NestedMap(deployment, "spec", "template", "spec")
+			if err != nil {
+				return false, fmt.Errorf("failed to extract pod spec from CSV deployment: %w", err)
+			}
+			containers, _, err := unstructured.NestedSlice(spec, "containers")
+			if err != nil {
+				return false, fmt.Errorf("failed to extract containers from CSV deployment: %w", err)
+			}
+			if len(containers) > 0 {
+				container := containers[0].(map[string]interface{})
+				envVars, _, err := unstructured.NestedSlice(container, "env")
+				if err != nil {
+					return false, fmt.Errorf("failed to extract container env from CSV deployment: %w", err)
+				}
+				for _, env := range envVars {
+					envMap := env.(map[string]interface{})
+					if envMap["name"] == "RELATED_IMAGE_OPERAND_IMAGE" {
+						actualEnvValue, _ := envMap["value"].(string)
+						if actualEnvValue == operandImage {
+							envPatched = true
+							klog.Infof("✅ env patch applied: %s", actualEnvValue)
+						} else {
+							klog.Infof("⏳ env not yet patched. Current: %s", actualEnvValue)
+						}
+					}
+				}
+			}
+		}
+
+		if relatedImagePatched && envPatched {
+			klog.Infof("✅ All CSV patches successfully applied!")
+			return true, nil
+		}
+		return false, nil
+	})
+
+	if err != nil {
+		return fmt.Errorf("CSV patch did not apply after 30 seconds: %w", err)
+	}
+
+	// Verify patch was applied
+	klog.Infof("Verifying operand image in CSV")
+	err = verifyCSVHasImage(ctx, dynamicClient, namespace, operandImage)
+	if err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// verifyCSVHasImage checks if the CSV contains the expected operand image in both relatedImages and deployment env
+func verifyCSVHasImage(ctx context.Context, dynamicClient dynamic.Interface, namespace, operandImage string) error {
+	// Get CSV
+	csvList, err := dynamicClient.Resource(schema.GroupVersionResource{
+		Group:    operatorsv1alpha1.GroupName,
+		Version:  operatorsv1alpha1.GroupVersion,
+		Resource: "clusterserviceversions",
+	}).Namespace(namespace).List(ctx, metav1.ListOptions{})
+
+	if err != nil {
+		return fmt.Errorf("failed to list CSVs: %w", err)
+	}
+
+	if len(csvList.Items) == 0 {
+		return fmt.Errorf("no CSV found in namespace %s", namespace)
+	}
+
+	csvAfter := csvList.Items[0]
+
+	// Check relatedImages
+	relatedImagesAfter, _, err := unstructured.NestedSlice(csvAfter.Object, "spec", "relatedImages")
+	if err != nil {
+		return fmt.Errorf("failed to extract spec.relatedImages from CSV: %w", err)
+	}
+	foundInRelatedImages := false
+	for _, img := range relatedImagesAfter {
+		imgMap := img.(map[string]interface{})
+		name, _ := imgMap["name"].(string)
+		actualImage, _ := imgMap["image"].(string)
+
+		if name == "descheduler-operand" {
+			if actualImage == operandImage {
+				foundInRelatedImages = true
+				klog.Infof("✅ Operand image found in relatedImages: %s", operandImage)
+			} else {
+				return fmt.Errorf("VERIFICATION FAILED: operand image in relatedImages does not match\nExpected: %s\nActual: %s",
+					operandImage, actualImage)
+			}
+			break
+		}
+	}
+
+	// Check deployment env variable
+	foundInEnv := false
+	deployments, _, err := unstructured.NestedSlice(csvAfter.Object, "spec", "install", "spec", "deployments")
+	if err != nil {
+		return fmt.Errorf("failed to extract spec.install.spec.deployments from CSV: %w", err)
+	}
+	if len(deployments) > 0 {
+		deployment := deployments[0].(map[string]interface{})
+		spec, _, err := unstructured.NestedMap(deployment, "spec", "template", "spec")
+		if err != nil {
+			return fmt.Errorf("failed to extract pod spec from CSV deployment: %w", err)
+		}
+		containers, _, err := unstructured.NestedSlice(spec, "containers")
+		if err != nil {
+			return fmt.Errorf("failed to extract containers from CSV deployment: %w", err)
+		}
+		if len(containers) > 0 {
+			container := containers[0].(map[string]interface{})
+			envVars, _, err := unstructured.NestedSlice(container, "env")
+			if err != nil {
+				return fmt.Errorf("failed to extract container env from CSV deployment: %w", err)
+			}
+			for _, env := range envVars {
+				envMap := env.(map[string]interface{})
+				if envMap["name"] == "RELATED_IMAGE_OPERAND_IMAGE" {
+					actualEnvValue, _ := envMap["value"].(string)
+					if actualEnvValue == operandImage {
+						foundInEnv = true
+						klog.Infof("✅ Operand image found in deployment env: %s", operandImage)
+					} else {
+						return fmt.Errorf("VERIFICATION FAILED: operand image in deployment env does not match\nExpected: %s\nActual: %s",
+							operandImage, actualEnvValue)
+					}
+					break
+				}
+			}
+		}
+	}
+
+	if !foundInRelatedImages || !foundInEnv {
+		return fmt.Errorf("VERIFICATION FAILED: operand image not found in one or both locations")
+	}
+
+	klog.Infof("✅ Verification passed: operand image correctly applied in both locations")
 	return nil
 }
