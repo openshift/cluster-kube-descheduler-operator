@@ -6,19 +6,19 @@ Run the descheduler in your OpenShift cluster to move pods based on specific str
 
 ```
 releases:
-- {version: "4.12.1-4.12.2", ocp: "4.12",       k8s: "1.25", go: "1.19", release_branch: "4.12"}
-- {version: "4.13.1",        ocp: "4.13",       k8s: "1.26", go: "1.19", release_branch: "4.13"}
-- {version: "4.14.1-4.14.4", ocp: "4.14",       k8s: "1.27", go: "1.20", release_branch: "4.14"}
+- {version: "4.12.1-4.12.3", ocp: "4.12",       k8s: "1.25", go: "1.19", release_branch: "4.12"}
+- {version: "4.13.1-4.13.2", ocp: "4.13",       k8s: "1.26", go: "1.19", release_branch: "4.13"}
+- {version: "4.14.1-4.14.5", ocp: "4.14",       k8s: "1.27", go: "1.20", release_branch: "4.14"}
 - {version: "5.0.0",         ocp: "4.15, 4.16", k8s: "1.28", go: "1.20", release_branch: "4.15"}
-- {version: "5.0.1-5.0.6",   ocp: "4.15, 4.16", k8s: "1.29", go: "1.21", release_branch: "4.16"}
+- {version: "5.0.1-5.0.7",   ocp: "4.15, 4.16", k8s: "1.29", go: "1.21", release_branch: "4.16"}
 - {version: "5.1.0",         ocp: "4.17, 4.18", k8s: "1.30", go: "1.22", release_branch: "4.17"}
-- {version: "5.1.1-5.1.6",   ocp: "4.17, 4.18", k8s: "1.31", go: "1.22", release_branch: "4.18"}
+- {version: "5.1.1-5.1.7",   ocp: "4.17, 4.18", k8s: "1.31", go: "1.22", release_branch: "4.18"}
 - {version: "5.2.0",         ocp: "4.19, 4.20", k8s: "1.32", go: "1.23", release_branch: "4.19"}
-- {version: "5.2.1-5.2.3",   ocp: "4.19, 4.20", k8s: "1.32", go: "1.23", release_branch: "4.19"}
+- {version: "5.2.1-5.2.4",   ocp: "4.19, 4.20", k8s: "1.32", go: "1.23", release_branch: "4.19"}
 - {version: "5.3.0-5.3.1",   ocp: "4.20, 4.21", k8s: "1.33", go: "1.24", release_branch: "4.20"}
-- {version: "5.3.2-5.3.5",   ocp: "4.20, 4.21", k8s: "1.34", go: "1.24", release_branch: "4.21"}
+- {version: "5.3.2-5.3.6",   ocp: "4.20, 4.21", k8s: "1.34", go: "1.24", release_branch: "4.21"}
 - {version: "5.4.0-5.4.3",   ocp: "4.22, 5.0",  k8s: "1.35", go: "1.25", release_branch: "4.22"}
-- {version: "5.4.4",         ocp: "4.22, 5.0",  k8s: "1.36", go: "1.26", release_branch: "5.0" }
+- {version: "5.4.4-5.4.5",   ocp: "4.22, 5.0",  k8s: "1.36", go: "1.26", release_branch: "5.0" }
 ```
 
 ## Rebase instruction
