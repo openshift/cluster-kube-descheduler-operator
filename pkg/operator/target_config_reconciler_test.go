@@ -499,7 +499,7 @@ func TestManageDeployment(t *testing.T) {
 			if err := validateDeschedulerCR(tt.descheduler); err != nil {
 				t.Fatalf("Test setup error: invalid descheduler configuration: %v", err)
 			}
-			got, _, err := tt.targetConfigReconciler.manageDeschedulerDeployment(tt.descheduler, nil)
+			got, _, err := tt.targetConfigReconciler.manageDeschedulerDeployment(tt.descheduler, nil, nil)
 			if err != nil {
 				t.Fatalf("Unexpected error: %v\n", err)
 			}
@@ -858,7 +858,7 @@ func TestManageSoftTainterDeployment(t *testing.T) {
 			if tt.want == nil {
 				return
 			}
-			got, _, err := targetConfigReconciler.manageSoftTainterDeployment(tt.descheduler, nil, enabled)
+			got, _, err := targetConfigReconciler.manageSoftTainterDeployment(tt.descheduler, nil, nil, enabled)
 			if err != nil {
 				t.Fatalf("Unexpected error: %v\n", err)
 			}
