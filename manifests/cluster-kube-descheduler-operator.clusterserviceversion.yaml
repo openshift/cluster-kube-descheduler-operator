@@ -2,7 +2,7 @@ apiVersion: operators.coreos.com/v1alpha1
 kind: ClusterServiceVersion
 metadata:
   # The version value is substituted by the ART pipeline
-  name: clusterkubedescheduleroperator.v4.12.2
+  name: clusterkubedescheduleroperator.v4.12.3
   namespace: openshift-kube-descheduler-operator
   labels:
     operatorframework.io/arch.amd64: supported
@@ -40,7 +40,7 @@ metadata:
     features.operators.openshift.io/cnf: "false"
     features.operators.openshift.io/cni: "false"
     features.operators.openshift.io/csi: "false"
-    olm.skipRange: ">=4.11.0 <4.12.2"
+    olm.skipRange: ">=4.11.0 <4.12.3"
     description: An operator to run descheduler in Openshift cluster.
     repository: https://github.com/openshift/cluster-kube-descheduler-operator
     support: Red Hat, Inc.
@@ -133,6 +133,7 @@ spec:
     - clusterkubedescheduleroperator.v4.11.6
     - clusterkubedescheduleroperator.v4.12.0
     - clusterkubedescheduleroperator.v4.12.1
+    - clusterkubedescheduleroperator.v4.12.2
   customresourcedefinitions:
     owned:
       - displayName: Kube Descheduler
@@ -177,7 +178,7 @@ spec:
   provider:
     name: Red Hat, Inc.
   maturity: beta
-  version: 4.12.2
+  version: 4.12.3
   relatedImages:
     - name: descheduler-operand
       image: registry-proxy.engineering.redhat.com/rh-osbs/descheduler-rhel-9:latest
@@ -195,7 +196,7 @@ spec:
   minKubeVersion: 1.25.0
   labels:
     olm-owner-enterprise-app: cluster-kube-descheduler-operator
-    olm-status-descriptors: cluster-kube-descheduler-operator.v4.12.2
+    olm-status-descriptors: cluster-kube-descheduler-operator.v4.12.3
   installModes:
     - supported: true
       type: OwnNamespace
