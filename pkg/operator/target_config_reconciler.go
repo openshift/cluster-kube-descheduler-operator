@@ -202,7 +202,11 @@ func (c TargetConfigReconciler) sync() error {
 		return valErr
 	}
 
-	specAnnotations := map[string]string{
+	// Only the policy ConfigMap requires an operand restart: the descheduler
+	// reads the policy at startup. All other managed-resource versions are
+	// tracked on the deployment metadata to avoid ReplicaSet churn.
+	specAnnotations := map[string]string{}
+	deploymentAnnotations := map[string]string{
 		"kubedeschedulers.operator.openshift.io/cluster": strconv.FormatInt(descheduler.Generation, 10),
 	}
 
@@ -230,7 +234,7 @@ func (c TargetConfigReconciler) sync() error {
 		if service != nil { // SyncConfigMap can return nil
 			resourceVersion = service.ObjectMeta.ResourceVersion
 		}
-		specAnnotations["services/metrics"] = resourceVersion
+		deploymentAnnotations["services/metrics"] = resourceVersion
 	}
 
 	if sa, _, err := c.manageServiceAccount(descheduler); err != nil {
@@ -240,7 +244,7 @@ func (c TargetConfigReconciler) sync() error {
 		if sa != nil { // SyncConfigMap can return nil
 			resourceVersion = sa.ObjectMeta.ResourceVersion
 		}
-		specAnnotations["serviceaccounts/openshift-descheduler-operand"] = resourceVersion
+		deploymentAnnotations["serviceaccounts/openshift-descheduler-operand"] = resourceVersion
 	}
 
 	isSoftTainterNeeded, err := c.isSoftTainterNeeded(descheduler)
@@ -255,7 +259,7 @@ func (c TargetConfigReconciler) sync() error {
 		if stsa != nil {
 			resourceVersion = stsa.ObjectMeta.ResourceVersion
 		}
-		specAnnotations["serviceaccounts/openshift-descheduler-softtainter"] = resourceVersion
+		deploymentAnnotations["serviceaccounts/openshift-descheduler-softtainter"] = resourceVersion
 	}
 
 	if clusterRole, _, err := c.manageClusterRole(descheduler); err != nil {
@@ -265,7 +269,7 @@ func (c TargetConfigReconciler) sync() error {
 		if clusterRole != nil { // SyncConfigMap can return nil
 			resourceVersion = clusterRole.ObjectMeta.ResourceVersion
 		}
-		specAnnotations["clusterroles/openshift-descheduler-operand"] = resourceVersion
+		deploymentAnnotations["clusterroles/openshift-descheduler-operand"] = resourceVersion
 	}
 
 	if stClusterRole, _, err := c.manageSoftTainterClusterRole(descheduler, isSoftTainterNeeded); err != nil {
@@ -275,7 +279,7 @@ func (c TargetConfigReconciler) sync() error {
 		if stClusterRole != nil {
 			resourceVersion = stClusterRole.ObjectMeta.ResourceVersion
 		}
-		specAnnotations["clusterroles/openshift-descheduler-softtainter"] = resourceVersion
+		deploymentAnnotations["clusterroles/openshift-descheduler-softtainter"] = resourceVersion
 	}
 
 	if clusterRoleBinding, _, err := c.manageClusterRoleBinding(descheduler); err != nil {
@@ -285,7 +289,7 @@ func (c TargetConfigReconciler) sync() error {
 		if clusterRoleBinding != nil {
 			resourceVersion = clusterRoleBinding.ObjectMeta.ResourceVersion
 		}
-		specAnnotations["clusterrolebindings/openshift-descheduler-operand"] = resourceVersion
+		deploymentAnnotations["clusterrolebindings/openshift-descheduler-operand"] = resourceVersion
 	}
 
 	if stClusterRoleBinding, _, err := c.manageSoftTainterClusterRoleBinding(descheduler, isSoftTainterNeeded); err != nil {
@@ -295,7 +299,7 @@ func (c TargetConfigReconciler) sync() error {
 		if stClusterRoleBinding != nil {
 			resourceVersion = stClusterRoleBinding.ObjectMeta.ResourceVersion
 		}
-		specAnnotations["clusterrolebindings/openshift-descheduler-softtainter"] = resourceVersion
+		deploymentAnnotations["clusterrolebindings/openshift-descheduler-softtainter"] = resourceVersion
 	}
 
 	if stRole, _, err := c.manageSoftTainterRole(descheduler, isSoftTainterNeeded); err != nil {
@@ -305,7 +309,7 @@ func (c TargetConfigReconciler) sync() error {
 		if stRole != nil {
 			resourceVersion = stRole.ObjectMeta.ResourceVersion
 		}
-		specAnnotations["roles/openshift-descheduler-softtainter"] = resourceVersion
+		deploymentAnnotations["roles/openshift-descheduler-softtainter"] = resourceVersion
 	}
 
 	if stRoleBinding, _, err := c.manageSoftTainterRoleBinding(descheduler, isSoftTainterNeeded); err != nil {
@@ -315,7 +319,7 @@ func (c TargetConfigReconciler) sync() error {
 		if stRoleBinding != nil {
 			resourceVersion = stRoleBinding.ObjectMeta.ResourceVersion
 		}
-		specAnnotations["rolebindings/openshift-descheduler-softtainter"] = resourceVersion
+		deploymentAnnotations["rolebindings/openshift-descheduler-softtainter"] = resourceVersion
 	}
 
 	if prometheusRule, _, err := c.managePrometheusRule(descheduler); err != nil {
@@ -325,7 +329,7 @@ func (c TargetConfigReconciler) sync() error {
 		if prometheusRule != nil {
 			resourceVersion = prometheusRule.GetResourceVersion()
 		}
-		specAnnotations["prometheusrule/descheduler-rules"] = resourceVersion
+		deploymentAnnotations["prometheusrule/descheduler-rules"] = resourceVersion
 	}
 
 	if softTainterVAP, _, err := c.manageSoftTainterValidatingAdmissionPolicy(descheduler, isSoftTainterNeeded); err != nil {
@@ -335,7 +339,7 @@ func (c TargetConfigReconciler) sync() error {
 		if softTainterVAP != nil {
 			resourceVersion = softTainterVAP.GetResourceVersion()
 		}
-		specAnnotations["validatingadmissionpolicy/openshift-descheduler-softtainter-vap"] = resourceVersion
+		deploymentAnnotations["validatingadmissionpolicy/openshift-descheduler-softtainter-vap"] = resourceVersion
 	}
 
 	if softTainterVAPBinding, _, err := c.manageSoftTainterValidatingAdmissionPolicyBinding(descheduler, isSoftTainterNeeded); err != nil {
@@ -345,7 +349,7 @@ func (c TargetConfigReconciler) sync() error {
 		if softTainterVAPBinding != nil {
 			resourceVersion = softTainterVAPBinding.GetResourceVersion()
 		}
-		specAnnotations["validatingadmissionpolicybinding/openshift-descheduler-softtainter-vap-binding"] = resourceVersion
+		deploymentAnnotations["validatingadmissionpolicybinding/openshift-descheduler-softtainter-vap-binding"] = resourceVersion
 	}
 
 	if clusterMonitoringViewClusterRoleBinding, _, err := c.manageClusterMonitoringViewClusterRoleBinding(descheduler); err != nil {
@@ -355,7 +359,7 @@ func (c TargetConfigReconciler) sync() error {
 		if clusterMonitoringViewClusterRoleBinding != nil { // SyncConfigMap can return nil
 			resourceVersion = clusterMonitoringViewClusterRoleBinding.ObjectMeta.ResourceVersion
 		}
-		specAnnotations["clusterrolebindings/openshift-descheduler-softtainter"] = resourceVersion
+		deploymentAnnotations["clusterrolebindings/cluster-monitoring-view-cr"] = resourceVersion
 	}
 
 	if softtainterClusterMonitoringViewClusterRoleBinding, _, err := c.manageSoftTainterClusterMonitoringViewClusterRoleBinding(descheduler, isSoftTainterNeeded); err != nil {
@@ -365,7 +369,7 @@ func (c TargetConfigReconciler) sync() error {
 		if softtainterClusterMonitoringViewClusterRoleBinding != nil {
 			resourceVersion = softtainterClusterMonitoringViewClusterRoleBinding.ObjectMeta.ResourceVersion
 		}
-		specAnnotations["clusterrolebindings/openshift-descheduler-operand"] = resourceVersion
+		deploymentAnnotations["clusterrolebindings/cluster-monitoring-view"] = resourceVersion
 	}
 
 	if softtainterPSIAlert, _, err := c.managePSIAlert(descheduler, isSoftTainterNeeded); err != nil {
@@ -375,7 +379,7 @@ func (c TargetConfigReconciler) sync() error {
 		if softtainterPSIAlert != nil {
 			resourceVersion = softtainterPSIAlert.GetResourceVersion()
 		}
-		specAnnotations["prometheusrule/descheduler-psi-alert"] = resourceVersion
+		deploymentAnnotations["prometheusrule/descheduler-psi-alert"] = resourceVersion
 	}
 
 	if role, _, err := c.manageRole(descheduler); err != nil {
@@ -385,7 +389,7 @@ func (c TargetConfigReconciler) sync() error {
 		if role != nil { // SyncConfigMap can return nil
 			resourceVersion = role.ObjectMeta.ResourceVersion
 		}
-		specAnnotations["roles/prometheus-k8s"] = resourceVersion
+		deploymentAnnotations["roles/prometheus-k8s"] = resourceVersion
 	}
 
 	if roleBinding, _, err := c.manageRoleBinding(descheduler); err != nil {
@@ -395,7 +399,7 @@ func (c TargetConfigReconciler) sync() error {
 		if roleBinding != nil { // SyncConfigMap can return nil
 			resourceVersion = roleBinding.ObjectMeta.ResourceVersion
 		}
-		specAnnotations["rolebindings/prometheus-k8s"] = resourceVersion
+		deploymentAnnotations["rolebindings/prometheus-k8s"] = resourceVersion
 	}
 
 	if operandRole, _, err := c.manageOperandRole(descheduler); err != nil {
@@ -405,7 +409,7 @@ func (c TargetConfigReconciler) sync() error {
 		if operandRole != nil {
 			resourceVersion = operandRole.ObjectMeta.ResourceVersion
 		}
-		specAnnotations["roles/openshift-descheduler-operand"] = resourceVersion
+		deploymentAnnotations["roles/openshift-descheduler-operand"] = resourceVersion
 	}
 
 	if operandRoleBinding, _, err := c.manageOperandRoleBinding(descheduler); err != nil {
@@ -415,7 +419,7 @@ func (c TargetConfigReconciler) sync() error {
 		if operandRoleBinding != nil {
 			resourceVersion = operandRoleBinding.ObjectMeta.ResourceVersion
 		}
-		specAnnotations["rolebindings/openshift-descheduler-operand"] = resourceVersion
+		deploymentAnnotations["rolebindings/openshift-descheduler-operand"] = resourceVersion
 	}
 
 	if _, err := c.manageServiceMonitor(descheduler); err != nil {
@@ -442,12 +446,12 @@ func (c TargetConfigReconciler) sync() error {
 		specAnnotations["networkpolicies/"+allowNetworkPolicySoftTainterName] = resourceVersion
 	}
 
-	deschedulerDeployment, _, err := c.manageDeschedulerDeployment(descheduler, specAnnotations)
+	deschedulerDeployment, _, err := c.manageDeschedulerDeployment(descheduler, specAnnotations, deploymentAnnotations)
 	if err != nil {
 		return err
 	}
 
-	softTainterDeployment, _, err := c.manageSoftTainterDeployment(descheduler, specAnnotations, isSoftTainterNeeded)
+	softTainterDeployment, _, err := c.manageSoftTainterDeployment(descheduler, specAnnotations, deploymentAnnotations, isSoftTainterNeeded)
 	if err != nil {
 		return err
 	}
@@ -1044,7 +1048,7 @@ func validateCELRules(descheduler *deschedulerv1.KubeDescheduler, schema *spec.S
 	return nil
 }
 
-func (c *TargetConfigReconciler) manageDeployment(required *appsv1.Deployment, descheduler *deschedulerv1.KubeDescheduler, targetImageKey, targetImagePullSpec string, specAnnotations map[string]string) (*appsv1.Deployment, bool, error) {
+func (c *TargetConfigReconciler) manageDeployment(required *appsv1.Deployment, descheduler *deschedulerv1.KubeDescheduler, targetImageKey, targetImagePullSpec string, specAnnotations, deploymentAnnotations map[string]string) (*appsv1.Deployment, bool, error) {
 	ownerReference := metav1.OwnerReference{
 		APIVersion: "operator.openshift.io/v1",
 		Kind:       "KubeDescheduler",
@@ -1086,6 +1090,7 @@ func (c *TargetConfigReconciler) manageDeployment(required *appsv1.Deployment, d
 	}
 
 	resourcemerge.MergeMap(resourcemerge.BoolPtr(false), &required.Spec.Template.Annotations, specAnnotations)
+	resourcemerge.MergeMap(resourcemerge.BoolPtr(false), &required.Annotations, deploymentAnnotations)
 
 	return resourceapply.ApplyDeployment(
 		c.ctx,
@@ -1095,7 +1100,7 @@ func (c *TargetConfigReconciler) manageDeployment(required *appsv1.Deployment, d
 		resourcemerge.ExpectedDeploymentGeneration(required, descheduler.Status.Generations))
 }
 
-func (c *TargetConfigReconciler) manageDeschedulerDeployment(descheduler *deschedulerv1.KubeDescheduler, specAnnotations map[string]string) (*appsv1.Deployment, bool, error) {
+func (c *TargetConfigReconciler) manageDeschedulerDeployment(descheduler *deschedulerv1.KubeDescheduler, specAnnotations, deploymentAnnotations map[string]string) (*appsv1.Deployment, bool, error) {
 	const targetImageKey = "${OPERAND_IMAGE}"
 	required := resourceread.ReadDeploymentV1OrDie(bindata.MustAsset("assets/kube-descheduler/deployment.yaml"))
 	required.Name = operatorclient.OperandName
@@ -1150,16 +1155,16 @@ func (c *TargetConfigReconciler) manageDeschedulerDeployment(descheduler *desche
 		}
 	}
 
-	return c.manageDeployment(required, descheduler, targetImageKey, c.deschedulerImagePullSpec, specAnnotations)
+	return c.manageDeployment(required, descheduler, targetImageKey, c.deschedulerImagePullSpec, specAnnotations, deploymentAnnotations)
 }
 
-func (c *TargetConfigReconciler) manageSoftTainterDeployment(descheduler *deschedulerv1.KubeDescheduler, specAnnotations map[string]string, stEnabled bool) (*appsv1.Deployment, bool, error) {
+func (c *TargetConfigReconciler) manageSoftTainterDeployment(descheduler *deschedulerv1.KubeDescheduler, specAnnotations, deploymentAnnotations map[string]string, stEnabled bool) (*appsv1.Deployment, bool, error) {
 	const targetImageKey = "${SOFTTAINTER_IMAGE}"
 	required := resourceread.ReadDeploymentV1OrDie(bindata.MustAsset("assets/kube-descheduler/softtainterdeployment.yaml"))
 	required.Name = operatorclient.SoftTainterOperandName
 	required.Namespace = descheduler.Namespace
 	if stEnabled {
-		return c.manageDeployment(required, descheduler, targetImageKey, c.softtainterImagePullSpec, specAnnotations)
+		return c.manageDeployment(required, descheduler, targetImageKey, c.softtainterImagePullSpec, specAnnotations, deploymentAnnotations)
 	}
 	return resourceapply.DeleteDeployment(c.ctx, c.kubeClient.AppsV1(), c.eventRecorder, required)
 }
