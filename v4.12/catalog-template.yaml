@@ -247,7 +247,11 @@ entries:
   - name: clusterkubedescheduleroperator.4.12.0-202503181728
     skipRange: '>=4.9.0 <4.12.0-202503181728'
   - name: clusterkubedescheduleroperator.v4.12.1
-    skipRange: '>=4.9.0 <4.12.1'
+    skipRange: '>=4.11.0 <4.12.1'
+    replaces: clusterkubedescheduleroperator.v4.11.0
+  - name: clusterkubedescheduleroperator.v4.12.3
+    replaces: clusterkubedescheduleroperator.v4.11.0
+    skipRange: '>=4.11.0 <4.12.3'
     skips:
     - clusterkubedescheduleroperator.4.12.0-202209130958
     - clusterkubedescheduleroperator.4.12.0-202210031439
@@ -309,6 +313,7 @@ entries:
     - clusterkubedescheduleroperator.4.12.0-202502191728
     - clusterkubedescheduleroperator.4.12.0-202503101712
     - clusterkubedescheduleroperator.4.12.0-202503181728
+    - clusterkubedescheduleroperator.v4.12.1
   name: stable
   package: cluster-kube-descheduler-operator
   schema: olm.channel
@@ -441,8 +446,10 @@ entries:
 # Bundle version: 4.12.0-202503181728
 - image: registry.redhat.io/openshift4/ose-cluster-kube-descheduler-operator-bundle@sha256:97e57408db0fa3fa5cd1fdf80b0703c326a7a0ae235f97ef98d30d9611b1e75d
   schema: olm.bundle
-# Bundle version: 4.12.1
+# clusterkubedescheduleroperator.v4.12.1
 - image: registry.redhat.io/kube-descheduler-operator/kube-descheduler-operator-bundle@sha256:c1999b71015affba0d132a9704d14f7a17db1b0d03231a5ecaa5dd6f70e9d540
   schema: olm.bundle
+# clusterkubedescheduleroperator.v4.12.3
+- image: registry.redhat.io/kube-descheduler-operator/kube-descheduler-operator-bundle@sha256:90976eba252ed6a8198306a8c826759a451bfc6bbcfa44b7da17c87b73a48d7f
+  schema: olm.bundle
 schema: olm.template.basic
-
