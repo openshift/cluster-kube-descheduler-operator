@@ -961,19 +961,52 @@ func validateDeschedulerCR(descheduler *deschedulerv1.KubeDescheduler) error {
 
 // validateCELRules evaluates CEL validation rules from the schema
 func validateCELRules(descheduler *deschedulerv1.KubeDescheduler, schema *spec.Schema) error {
-	// Extract profiles field schema which contains x-kubernetes-validations
-	profilesSchema, ok := schema.Properties["spec"]
+	// Extract spec schema which contains fields with x-kubernetes-validations
+	specSchema, ok := schema.Properties["spec"]
 	if !ok {
 		return nil
 	}
 
-	profilesField, ok := profilesSchema.Properties["profiles"]
-	if !ok {
-		return nil
+	// CEL validation for the spec.profiles field
+	if profilesField, ok := specSchema.Properties["profiles"]; ok {
+		// Convert profiles to slice of strings for CEL
+		profileStrings := make([]string, len(descheduler.Spec.Profiles))
+		for i, p := range descheduler.Spec.Profiles {
+			profileStrings[i] = string(p)
+		}
+		if err := evaluateCELValidations(&profilesField, profileStrings); err != nil {
+			return err
+		}
 	}
 
+	// CEL validation for the spec.profileCustomizations.nodeAffinityType field
+	if descheduler.Spec.ProfileCustomizations != nil && len(descheduler.Spec.ProfileCustomizations.NodeAffinityType) > 0 {
+		profileCustomizationsSchema, ok := specSchema.Properties["profileCustomizations"]
+		if !ok {
+			return nil
+		}
+		nodeAffinityTypeField, ok := profileCustomizationsSchema.Properties["nodeAffinityType"]
+		if !ok {
+			return nil
+		}
+		// Convert nodeAffinityType to slice of strings for CEL
+		nodeAffinityTypeStrings := make([]string, len(descheduler.Spec.ProfileCustomizations.NodeAffinityType))
+		for i, t := range descheduler.Spec.ProfileCustomizations.NodeAffinityType {
+			nodeAffinityTypeStrings[i] = string(t)
+		}
+		if err := evaluateCELValidations(&nodeAffinityTypeField, nodeAffinityTypeStrings); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// evaluateCELValidations compiles and evaluates the x-kubernetes-validations CEL rules
+// attached to the given schema field against the provided array-of-strings value.
+func evaluateCELValidations(field *spec.Schema, values []string) error {
 	// Get x-kubernetes-validations from the schema
-	celValidations, ok := profilesField.VendorExtensible.Extensions["x-kubernetes-validations"]
+	celValidations, ok := field.VendorExtensible.Extensions["x-kubernetes-validations"]
 	if !ok {
 		return nil
 	}
@@ -998,12 +1031,6 @@ func validateCELRules(descheduler *deschedulerv1.KubeDescheduler, schema *spec.S
 		return fmt.Errorf("failed to create CEL environment: %w", err)
 	}
 
-	// Convert profiles to slice of strings for CEL
-	profileStrings := make([]string, len(descheduler.Spec.Profiles))
-	for i, p := range descheduler.Spec.Profiles {
-		profileStrings[i] = string(p)
-	}
-
 	// Evaluate each validation rule
 	for _, validation := range validations {
 		rule, ok := validation["rule"].(string)
@@ -1024,9 +1051,9 @@ func validateCELRules(descheduler *deschedulerv1.KubeDescheduler, schema *spec.S
 			return fmt.Errorf("failed to create CEL program for rule %q: %w", rule, err)
 		}
 
-		// Evaluate the expression with 'self' set to the profiles array
+		// Evaluate the expression with 'self' set to the values array
 		evalResult, _, err := program.Eval(map[string]interface{}{
-			"self": profileStrings,
+			"self": values,
 		})
 		if err != nil {
 			return fmt.Errorf("failed to evaluate CEL rule %q: %w", rule, err)

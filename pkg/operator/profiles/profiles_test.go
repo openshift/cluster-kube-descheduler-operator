@@ -100,6 +100,39 @@ func TestAffinityAndTaints(t *testing.T) {
 			expectedErrorMsg: "It is invalid to set both .spec.profileCustomizations.thresholdPriority and .spec.profileCustomizations.ThresholdPriorityClassName fields",
 		},
 		{
+			name: "When nodeAffinityType is customized to preferred only, it should set NodeAffinityType",
+			descheduler: buildKubeDescheduler(func(spec *deschedulerv1.KubeDeschedulerSpec) {
+				spec.Profiles = []deschedulerv1.DeschedulerProfile{deschedulerv1.AffinityAndTaints}
+				spec.ProfileCustomizations = &deschedulerv1.ProfileCustomizations{
+					NodeAffinityType: []deschedulerv1.NodeAffinityType{deschedulerv1.PreferredDuringSchedulingIgnoredDuringExecution},
+				}
+			}),
+		},
+		{
+			name: "When nodeAffinityType is customized to required and preferred, it should set NodeAffinityType",
+			descheduler: buildKubeDescheduler(func(spec *deschedulerv1.KubeDeschedulerSpec) {
+				spec.Profiles = []deschedulerv1.DeschedulerProfile{deschedulerv1.AffinityAndTaints}
+				spec.ProfileCustomizations = &deschedulerv1.ProfileCustomizations{
+					NodeAffinityType: []deschedulerv1.NodeAffinityType{
+						deschedulerv1.RequiredDuringSchedulingIgnoredDuringExecution,
+						deschedulerv1.PreferredDuringSchedulingIgnoredDuringExecution,
+					},
+				}
+			}),
+		},
+		{
+			name: "When nodeAffinityType is customized but AffinityAndTaints profile is not enabled, it should be ignored",
+			descheduler: buildKubeDescheduler(func(spec *deschedulerv1.KubeDeschedulerSpec) {
+				spec.Profiles = []deschedulerv1.DeschedulerProfile{deschedulerv1.LifecycleAndUtilization}
+				spec.ProfileCustomizations = &deschedulerv1.ProfileCustomizations{
+					NodeAffinityType: []deschedulerv1.NodeAffinityType{
+						deschedulerv1.RequiredDuringSchedulingIgnoredDuringExecution,
+						deschedulerv1.PreferredDuringSchedulingIgnoredDuringExecution,
+					},
+				}
+			}),
+		},
+		{
 			name: "When ignorePvcPods is false, it should allow eviction of pods with PVC",
 			descheduler: buildKubeDescheduler(func(spec *deschedulerv1.KubeDeschedulerSpec) {
 				spec.Profiles = []deschedulerv1.DeschedulerProfile{deschedulerv1.AffinityAndTaints, deschedulerv1.EvictPodsWithPVC}
@@ -119,6 +152,10 @@ func TestAffinityAndTaints(t *testing.T) {
 					ThresholdPriority: utilptr.To(int32(500)),
 					Namespaces: deschedulerv1.Namespaces{
 						Included: []string{"ns1", "ns2"},
+					},
+					NodeAffinityType: []deschedulerv1.NodeAffinityType{
+						deschedulerv1.RequiredDuringSchedulingIgnoredDuringExecution,
+						deschedulerv1.PreferredDuringSchedulingIgnoredDuringExecution,
 					},
 				}
 			}),

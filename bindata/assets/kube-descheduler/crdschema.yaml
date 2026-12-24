@@ -169,6 +169,36 @@ properties:
                   type: string
                 type: array
             type: object
+          nodeAffinityType:
+            description: |-
+              nodeAffinityType configures which node affinity constraint types the
+              RemovePodsViolatingNodeAffinity strategy of the AffinityAndTaints profile
+              considers for eviction:
+              - requiredDuringSchedulingIgnoredDuringExecution: evicts pods that violate
+                a required (hard) node affinity term.
+              - preferredDuringSchedulingIgnoredDuringExecution: does not consider
+                required (hard) node affinity terms. It only evicts pods that declare at
+                least one preferred (soft) node affinity term, and only when some other
+                node offers a strictly higher summed preferredAffinity weight than the
+                node the pod currently runs on. Pods declaring only required affinity
+                terms are never evicted by this mode.
+              The configured types are evaluated independently (logical OR): a pod is
+              evicted when it matches any of the configured checks.
+              When unset, defaults to ["requiredDuringSchedulingIgnoredDuringExecution"].
+            items:
+              description: |-
+                NodeAffinityType is the type of node affinity constraint the
+                RemovePodsViolatingNodeAffinity strategy considers for eviction.
+              enum:
+                - requiredDuringSchedulingIgnoredDuringExecution
+                - preferredDuringSchedulingIgnoredDuringExecution
+              type: string
+            maxItems: 2
+            minItems: 1
+            type: array
+            x-kubernetes-validations:
+              - message: duplicate nodeAffinityType values are not allowed
+                rule: self.all(p, self.filter(x, x == p).size() == 1)
           podLifetime:
             description: |-
               PodLifetime is the length of time after which pods should be evicted

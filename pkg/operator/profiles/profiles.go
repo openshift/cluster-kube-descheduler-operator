@@ -127,6 +127,15 @@ func BuildDeschedulingPolicy(descheduler *deschedulerv1.KubeDescheduler, protect
 }
 
 func affinityAndTaintsProfile(profileCustomizations *deschedulerv1.ProfileCustomizations, includedNamespaces, excludedNamespaces []string, ignorePVCPods, evictLocalStoragePods bool) (*v1alpha2.DeschedulerProfile, error) {
+	// default to required node affinity for backward compatibility
+	nodeAffinityType := []string{string(deschedulerv1.RequiredDuringSchedulingIgnoredDuringExecution)}
+	if profileCustomizations != nil && len(profileCustomizations.NodeAffinityType) > 0 {
+		nodeAffinityType = make([]string, 0, len(profileCustomizations.NodeAffinityType))
+		for _, affinityType := range profileCustomizations.NodeAffinityType {
+			nodeAffinityType = append(nodeAffinityType, string(affinityType))
+		}
+	}
+
 	profile := &v1alpha2.DeschedulerProfile{
 		Name: string(deschedulerv1.AffinityAndTaints),
 		PluginConfigs: []v1alpha2.PluginConfig{
@@ -146,7 +155,7 @@ func affinityAndTaintsProfile(profileCustomizations *deschedulerv1.ProfileCustom
 				Name: removepodsviolatingnodeaffinity.PluginName,
 				Args: runtime.RawExtension{
 					Object: &removepodsviolatingnodeaffinity.RemovePodsViolatingNodeAffinityArgs{
-						NodeAffinityType: []string{"requiredDuringSchedulingIgnoredDuringExecution"},
+						NodeAffinityType: nodeAffinityType,
 					},
 				},
 			},
