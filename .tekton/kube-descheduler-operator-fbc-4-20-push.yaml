@@ -35,6 +35,12 @@ spec:
     value: catalog.Dockerfile
   - name: path-context
     value: v4.20
+  # validate-fbc and fbc-target-index-pruning-check render
+  # registry.redhat.io/redhat/redhat-operator-index:v4.20, which is pre-GA and unsigned,
+  # so the signature-enforcing pull policy rejects it with
+  # "A signature was required, but no signature exists". Revert once the index is signed.
+  - name: skip-checks
+    value: "true"
   pipelineSpec:
     description: |
       This pipeline is ideal for building and verifying [file-based catalogs](https://konflux-ci.dev/docs/end-to-end/building-olm/#building-the-file-based-catalog).
