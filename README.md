@@ -40,8 +40,14 @@ Steps:
 ### Quick Development
 
 1. Build and push the operator image to a registry:
-2. Ensure the `image` spec in `deploy/05_deployment.yaml` refers to the operator image you pushed
-3. Run `oc create -f deploy/.`
+   ```sh
+   export QUAY_USER=${your_quay_user_id}
+   export IMAGE_TAG=${your_image_tag}
+   podman build -t quay.io/${QUAY_USER}/cluster-kube-descheduler-operator:${IMAGE_TAG} -f Dockerfile.rhel7
+   podman login quay.io -u ${QUAY_USER}
+   podman push quay.io/${QUAY_USER}/cluster-kube-descheduler-operator:${IMAGE_TAG}
+   ```
+2. Run OPERATOR_IMAGE="quay.io/${QUAY_USER}/cluster-kube-descheduler-operator:${IMAGE_TAG}" OPERAND_IMAGE="xxx" make install
 
 ### OperatorHub install with custom index image
 

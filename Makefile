@@ -34,9 +34,15 @@ $(call verify-golang-versions,Dockerfile.rhel7)
 
 $(call add-crd-gen,descheduler,./pkg/apis/descheduler/v1,./manifests,./manifests)
 
+install:
+	oc apply -f manifests/kube-descheduler-operator.crd.yaml
+	OPERAND_IMAGE=$${OPERAND_IMAGE:-quay.io/jchaloup/descheduler:v5.3.2-0} ./hack/csv2manifests.sh | oc apply -f -
+.PHONY: install
+
+test-e2e: install
+test-e2e: export NO_OLM = "true"
 test-e2e: GO_TEST_PACKAGES :=./test/e2e
 test-e2e: GO_TEST_ARGS :=-v -timeout 0
-test-e2e: export NO_OLM = "true"
 test-e2e: test-unit
 .PHONY: test-e2e
 
