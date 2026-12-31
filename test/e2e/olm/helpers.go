@@ -154,6 +154,26 @@ func CatalogSourceExists(ctx context.Context, dynamicClient dynamic.Interface, c
 	return nil
 }
 
+// DeleteCatalogSources deletes every CatalogSource in the given namespace and
+// returns the names of the deleted sources.
+func DeleteCatalogSources(ctx context.Context, dynamicClient dynamic.Interface, namespace string) ([]string, error) {
+	catalogSources, err := dynamicClient.Resource(CatalogSourceGVR()).Namespace(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list CatalogSources in %s: %w", namespace, err)
+	}
+
+	deleted := []string{}
+	for _, catalogSource := range catalogSources.Items {
+		name := catalogSource.GetName()
+		if err := dynamicClient.Resource(CatalogSourceGVR()).Namespace(namespace).Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			return deleted, fmt.Errorf("failed to delete CatalogSource %s: %w", name, err)
+		}
+		deleted = append(deleted, name)
+	}
+
+	return deleted, nil
+}
+
 // GetTheLatestCSVName gets the CSV name for the operator using label selector.
 // When multiple CSVs are found, it returns the one with the highest semver version.
 func GetTheLatestCSVName(ctx context.Context, dynamicClient dynamic.Interface, namespace, labelSelector string) (string, error) {
